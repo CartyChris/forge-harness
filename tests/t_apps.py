@@ -24,7 +24,7 @@ async def main():
         # empty state
         await pg.evaluate("DS.shell.show('preview')"); await pg.wait_for_timeout(300)
         n = await pg.evaluate("[...document.querySelectorAll('.pv-new [data-starter]')].map(b => b.dataset.starter)")
-        check('Preview empty state offers the six starters', n == NAMES, n); await shot(pg, 'pv-empty')
+        cut = await pg.evaluate("(() => { const w = document.querySelector('.pv-new'); return w.scrollWidth - w.clientWidth; })()"); check('Preview empty state offers the six starters, none cut off', n == NAMES and cut <= 0, [n, cut]); await shot(pg, 'pv-empty')
         await pg.click('.pv-new [data-starter=tasks]'); await pg.wait_for_timeout(500)
         o = await pg.evaluate("(() => ({ path: document.querySelector('.pv-dev iframe')?.dataset.path, pick: document.querySelector('[data-r=pick]').value, err: document.querySelector('[data-r=err]').hidden }))()")
         check('tapping a starter copies it and opens it', o == {'path': '/apps/tasks/index.html', 'pick': '/apps/tasks/index.html', 'err': True}, o)
@@ -70,9 +70,9 @@ async def main():
           await new Promise(res => { DS.plugin({ name: 't.fix', apply(ctx) { ctx.provider({ id: 'fixer', label: 'Fixer', available: () => true, models: ['f'], async stream({ messages, onDelta }) { const last = messages[messages.length - 1]; if (last.role === 'user') { window.__sent = typeof last.content === 'string' ? last.content : JSON.stringify(last.content); const args = { path: '/apps/broken/index.html', content: '<!doctype html><title>Fixed</title><h1>Fixed</h1>' }; return { content: '', reasoning: '', toolCalls: [{ id: 'c1', name: 'fs_write', args, raw: JSON.stringify(args) }], usage: null }; } onDelta && onDelta({ content: 'Fixed.' }); return { content: 'Fixed.', reasoning: '', toolCalls: [], usage: null }; } }); } }); setTimeout(res, 120); });
           const s = DS.store.settings(); s.forceSim = false; s.provider = 'fixer'; await DS.agent.tool('app_preview').run({ path: '/apps/broken/' }, {}); })()""")
         await pg.wait_for_timeout(700)
-        S = "(() => { const e = document.querySelector('[data-r=err]'), r = e.getBoundingClientRect(), f = document.querySelector('.pv-dev').getBoundingClientRect(); return { hidden: e.hidden, text: e.innerText, over: r.top < f.bottom && r.bottom > f.top, inview: r.left >= 0 && r.right <= innerWidth, xss: !!window.__xss || !!e.querySelector('img'), page: document.documentElement.scrollWidth - innerWidth }; })()"
+        S = "(() => { const e = document.querySelector('[data-r=err]'), r = e.getBoundingClientRect(), f = document.querySelector('.pv-dev').getBoundingClientRect(); return { clip: [...e.querySelectorAll('button')].some(b => { const q = b.getBoundingClientRect(); return q.right > r.right || q.bottom > r.bottom; }), hidden: e.hidden, text: e.innerText, over: r.top < f.bottom && r.bottom > f.top, inview: r.left >= 0 && r.right <= innerWidth, xss: !!window.__xss || !!e.querySelector('img'), page: document.documentElement.scrollWidth - innerWidth }; })()"
         s = await pg.evaluate(S); await shot(pg, 'pv-error')
-        check('error strip shows over the preview with both messages, escaped', not s['hidden'] and 'nope is not defined' in s['text'] and 'tile missing' in s['text'] and s['over'] and s['inview'] and not s['xss'] and s['page'] <= 0, s)
+        check('error strip shows over the preview with both messages, escaped', not s['hidden'] and 'nope is not defined' in s['text'] and 'tile missing' in s['text'] and s['over'] and s['inview'] and not s['clip'] and not s['xss'] and s['page'] <= 0, s)
         await pg.click('[data-r=errx]'); check('the strip can be dismissed', (await pg.evaluate(S))['hidden'])
         await pg.click('[data-r=reload]'); await pg.wait_for_timeout(600); check('Reload runs it again and the strip returns', not (await pg.evaluate(S))['hidden'])
         w = await pg.evaluate("""(() => { const o = {}; for (const d of ['390', '768', '0']) { document.querySelector('[data-r=dev] [data-d="' + d + '"]').click(); const f = document.querySelector('.pv-dev iframe'), r = f.getBoundingClientRect(); o[d] = [f.offsetWidth, Math.round(r.right) <= innerWidth]; } return o; })()""")
@@ -83,7 +83,7 @@ async def main():
         check('Fix with AI sends the exact error and the file path', '/apps/broken/index.html' in f['sent'] and 'ReferenceError: nope is not defined' in f['sent'] and 'tile missing' in f['sent'], f['sent'][:500])
         check('the preview reloads with the repaired file and the strip is gone', '<h1>Fixed</h1>' in f['doc'] and f['hidden'], f['hidden'])
         await pg.evaluate("DS.shell.show('preview')"); await pg.wait_for_timeout(200); await pg.click('[data-r=new]'); await pg.wait_for_timeout(200); await pg.click('.sheet [data-starter=arcade]'); await pg.wait_for_timeout(500)
-        c = await pg.evaluate("({ sheet: !!document.querySelector('.sheet .st-grid'), path: document.querySelector('.pv-dev iframe').dataset.path })")
+        c = await pg.evaluate("({ sheet: !!document.querySelector('.sheet .pvst-grid'), path: document.querySelector('.pv-dev iframe').dataset.path })")
         check('the + button starts a new app from a starter', not c['sheet'] and c['path'] == '/apps/arcade/index.html', c)
         check('no page errors in Forge', not [e for e in errs if 'nope is not defined' not in e], errs)
         await b.close()

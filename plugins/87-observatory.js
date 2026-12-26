@@ -12,6 +12,9 @@ DS.plugin({
     const MAX_RUNS = 30, MAX_EV = 2500, MAX_FRAMES = 24;
     const runs = new Map();            /* runId → run */
     const cur = new Map();             /* threadId → runId (running) */
+    const threads = new Map();         /* threadId → thread, so Stop and Nudge can reach it */
+    const notes = new Map();           /* threadId → notes the user sent with Nudge during this run */
+    const usage = { prov: {}, claude: {}, since: wall() };   /* completed model calls since this page opened */
     let seq = 0, selected = null, cutoff = Infinity, tab = ctx.data.get('tab', 'overview');
 
     /* ---------- helpers ---------- */
@@ -25,19 +28,21 @@ DS.plugin({
     const estTok = v => Math.ceil((typeof v === 'string' ? v.length : JSON.stringify(v || '').length) / 4);
     const CAT = n => /^(web_|computer_|cloud_fetch|browse|gh_)/.test(n) ? 'web' : /^fs_/.test(n) ? 'fs' : /^app_|genart|generate_|render_video/.test(n) ? 'app' : /spawn_subagent|agents_|delegate|council/.test(n) ? 'agents' : /brain_|memory_|past_|remember|recall/.test(n) ? 'memory' : /shell_run|run_js|run_py/.test(n) ? 'code' : 'other';
     const COL = { model: 'var(--violet)', web: '#4aa3ff', fs: '#3fb950', app: '#ff9f43', agents: '#ff6bcb', memory: '#2dd4bf', code: '#e3b341', other: 'var(--muted)', error: 'var(--danger)', approval: 'var(--warn)' };
+    const link = u => /^https?:\/\//i.test(String(u || '')) ? String(u) : '';   /* only http(s) becomes a link: tool results are untrusted */
     const visible = () => !document.hidden && DS.shell && DS.shell.current === 'observe';
 
     function newRun(thread, text) {
-      const run = { id: 'r' + (++seq), threadId: thread.id, title: clip(thread.title || text || 'run', 60), task: clip(text || '', 300), parentId: thread.parentId || null, role: thread.agentRole || '',
+      const run = { id: 'r' + (++seq), threadId: thread.id, title: safe(thread.title || text || 'run', 60), task: safe(text || '', 300), parentId: thread.parentId || null, role: thread.agentRole || '',
         t0: wall(), t1: null, status: 'running', events: [], spans: [], steps: 0, tools: 0, errors: 0, tokIn: 0, tokOut: 0, files: new Map(), sites: new Map(), searches: [], pages: [], thoughts: [], says: '',
-        eye: null, frames: [], console: [], ctx: null, cur: { label: 'starting…', since: wall(), cat: 'model' }, seen: {}, mindBuf: '', open: new Map(), trans: {}, lastTool: 'agent' };
+        eye: null, frames: [], console: [], ctx: null, cur: { label: 'starting…', since: wall(), cat: 'model' }, seen: {}, mindBuf: '', open: new Map(), trans: {}, lastTool: 'agent', lastAct: wall(), rate: new Map(), calls: {}, streak: 0, alerts: {} };
+      threads.set(thread.id, thread); if (threads.size > 60) for (const k of threads.keys()) { if (!cur.has(k) && k !== thread.id) { threads.delete(k); break; } }
       runs.set(run.id, run); cur.set(thread.id, run.id);
       if (runs.size > MAX_RUNS) { const old = [...runs.values()].find(r => r.status !== 'running'); if (old) runs.delete(old.id); }
       if (!selected || !runs.get(selected) || (runs.get(selected).status !== 'running' && !run.parentId)) selected = run.id;
       return run;
     }
     const runOf = thread => thread && runs.get(cur.get(thread.id));
-    function ev(run, k, d) { const e = Object.assign({ t: wall(), k }, d || {}); run.events.push(e); if (run.events.length > MAX_EV) run.events.splice(0, run.events.length - MAX_EV); dirty(); return e; }
+    function ev(run, k, d) { const e = Object.assign({ t: wall(), k }, d || {}); run.events.push(e); run.lastAct = e.t; delete run.alerts.idle; if (run.events.length > MAX_EV) run.events.splice(0, run.events.length - MAX_EV); dirty(); return e; }
     function openSpan(run, key, kind, label, cat) { const sp = { key, kind, label, cat, t0: wall(), t1: null, status: 'running' }; run.spans.push(sp); run.open.set(key, sp); if (run.spans.length > 600) run.spans.splice(0, run.spans.length - 600); return sp; }
     function closeSpan(run, key, status, extra) { const sp = run.open.get(key); if (!sp) return null; sp.t1 = wall(); sp.status = status || 'ok'; Object.assign(sp, extra || {}); run.open.delete(key); return sp; }
 
@@ -62,6 +67,7 @@ DS.plugin({
 
     /* ---------- capture ---------- */
     ctx.hook('run:start', ({ thread, text }) => { const run = newRun(thread, text); ev(run, 'run', { text: safe(text, 300), parent: run.parentId, role: run.role }); }, { order: 2 });
+    ctx.hook('beforeModel', pre => { const n = pre.thread && notes.get(pre.thread.id); if (n && Array.isArray(pre.messages)) for (const c of n) pre.messages.push({ role: 'user', content: c }); }, { order: 90 });
     ctx.hook('beforeModel', pre => {
       const run = runOf(pre.thread); if (!run) return;
       run.steps++;
@@ -82,9 +88,11 @@ DS.plugin({
       flushMind(run);
       const calls = (res && res.toolCalls || []).map(c => c.name);
       const out = res && res.usage && (res.usage.completion_tokens || res.usage.output_tokens) || estTok((res && res.content) || '') + estTok(calls);
-      run.tokOut += out;
+      run.tokOut += out; let who = run.ctx && run.ctx.provider || 'unknown'; try { who = DS.agent.active.get(thread.id).msg.meta.provider || who; } catch (_) {}   /* the provider that really answered */
+      countCall(who, out, false);
       const sp = closeSpan(run, 'm' + run.steps, 'ok', { calls }); ev(run, 'model_end', { step: run.steps, ms: sp ? sp.t1 - sp.t0 : 0, calls, out });
     }, { order: 99 });
+    function countCall(who, out, failed) { const u = usage.prov[who] || (usage.prov[who] = { n: 0, out: 0, failed: 0 }); if (failed) u.failed++; else { u.n++; u.out += out; } }
     ctx.on('msg:update', ({ thread, msg }) => {
       const run = runOf(thread); if (!run || !msg || msg.role !== 'assistant') return;
       const seen = run.seen[msg.id] || (run.seen[msg.id] = { r: 0, x: 0 });
@@ -95,8 +103,9 @@ DS.plugin({
       /* tool calls that fail before afterTool (validation, guard denial) — close their span and count the error */
       for (const p of msg.parts || []) if (p.type === 'tool' && (p.status === 'err' || p.status === 'denied') && !(run.seen['p:' + p.id])) {
         run.seen['p:' + p.id] = 1; const key = run.open.get('last:' + p.name);
-        if (key && run.open.has(key)) { run.open.delete('last:' + p.name); run.errors++; closeSpan(run, key, 'err'); ev(run, 'tool_end', { name: p.name, cat: CAT(p.name), ms: 0, status: 'err', summary: safe(p.summary || (p.result && p.result.error) || p.status, 200) }); if (run.cur.tool === p.name) run.cur = { label: 'thinking · step ' + run.steps, since: wall(), cat: 'model' }; }
+        if (key && run.open.has(key)) { run.open.delete('last:' + p.name); run.errors++; failed(run); closeSpan(run, key, 'err'); ev(run, 'tool_end', { name: p.name, cat: CAT(p.name), ms: 0, status: 'err', summary: safe(p.summary || (p.result && p.result.error) || p.status, 200) }); if (run.cur.tool === p.name) run.cur = { label: 'thinking · step ' + run.steps, since: wall(), cat: 'model' }; }
       }
+      const fresh = R.d.length + X.d.length; if (fresh) { run.lastAct = wall(); delete run.alerts.idle; const sec = Math.floor(run.lastAct / 1000); run.rate.set(sec, (run.rate.get(sec) || 0) + fresh / 4); if (run.rate.size > 90) run.rate.delete(run.rate.keys().next().value); }
       if (R.d) { feedMind(run, R.d, 'reasoning'); seen.r = R.total; if (run.cur.cat === 'model') run.cur.label = 'reasoning · step ' + run.steps; dirty(); }
       if (X.d) { const d = X.d; seen.x = X.total; run.says = clip(run.says.length < 4000 ? run.says + d : run.says, 4000); if (!R.total) feedMind(run, d, 'answer'); if (run.cur.cat === 'model') run.cur.label = 'writing · step ' + run.steps; dirty(); }
     });
@@ -109,6 +118,7 @@ DS.plugin({
       const label = name === 'web_search' || name === 'computer_search' ? 'searching “' + clip(args && args.query, 50) + '”' : /fetch|open|browse/.test(name) && args && args.url ? 'reading ' + host(args.url) : /^fs_|app_create/.test(name) && args ? 'writing ' + clip(args.path || ('/apps/' + (args.name || '')), 48) : name;
       run.cur = { label, since: wall(), cat, tool: name };
       ev(run, 'tool', { name, cat, args: safe(JSON.stringify(args || {}), 400) });
+      let sig = name; try { sig += JSON.stringify(args || {}); } catch (_) {} const same = run.calls[sig] = (run.calls[sig] || 0) + 1; if (same >= 3) raise(run, 'loop', name + ' was called ' + same + ' times with the same arguments', same);
     }, { order: 99 });
     ctx.hook('afterTool', ({ name, args, result, thread, part }) => {
       const run = runOf(thread); if (!run) return;
@@ -116,7 +126,7 @@ DS.plugin({
       if (part && run.seen['p:' + part.id]) return;
       if (part) run.seen['p:' + part.id] = 1;
       const err = (part && (part.status === 'err' || part.status === 'denied')) || (result && result.error);
-      if (err) run.errors++;
+      if (err) { run.errors++; failed(run); } else { run.streak = 0; delete run.alerts.errors; }
       const sp = key ? closeSpan(run, key, err ? 'err' : 'ok') : null;
       const t = wall(); const a = args || {};
       try {
@@ -143,18 +153,33 @@ DS.plugin({
       if (run.cur.tool === name) run.cur = { label: 'thinking · step ' + run.steps, since: wall(), cat: 'model' };
     }, { order: 99 });
     /* Claude-in-artifact: which tier/effort it picked for this step, and why */
-    ctx.on('claude:route', d => { const run = d && runs.get(cur.get(d.threadId)); if (!run) return; const sp = run.open.get('m' + run.steps); const tag = d.tier + (d.effort ? '·' + d.effort : ''); if (sp) sp.label = 'step ' + run.steps + ' · claude ' + tag; run.cur = { label: 'thinking · step ' + run.steps + ' · claude ' + tag, since: wall(), cat: 'model' }; ev(run, 'route', { tier: d.tier, effort: d.effort, why: d.why }); });
+    ctx.on('claude:route', d => { if (d && d.tier) { const k = d.tier + (d.effort ? ' · ' + d.effort : ''); usage.claude[k] = (usage.claude[k] || 0) + 1; } const run = d && runs.get(cur.get(d.threadId)); if (!run) return; const sp = run.open.get('m' + run.steps); const tag = d.tier + (d.effort ? '·' + d.effort : ''); if (sp) sp.label = 'step ' + run.steps + ' · claude ' + tag; run.cur = { label: 'thinking · step ' + run.steps + ' · claude ' + tag, since: wall(), cat: 'model' }; ev(run, 'route', { tier: d.tier, effort: d.effort, why: d.why }); });
     ctx.on('approval:open', req => { const run = req && runOf(req.thread) || runs.get(selected); if (run) { openSpan(run, 'appr', 'approval', 'waiting for you: ' + ((req && req.tool) || ''), 'approval'); run.cur = { label: 'waiting for your approval · ' + ((req && req.tool) || ''), since: wall(), cat: 'approval' }; ev(run, 'approval', { tool: req && req.tool, action: req && req.action }); } });
     ctx.on('approval:result', r => { for (const run of runs.values()) if (run.open.has('appr')) { closeSpan(run, 'appr', r && r.allowed ? 'ok' : 'err'); ev(run, 'approval_end', { tool: r && r.tool, allowed: !!(r && r.allowed) }); } });
     ctx.hook('run:end', ({ thread, msg }) => {
       const run = runOf(thread); if (!run) return;
-      flushMind(run); run.t1 = wall();
+      flushMind(run); run.t1 = wall(); run.alerts = {}; notes.delete(thread.id);
       run.status = msg && msg.meta && msg.meta.error ? 'error' : msg && msg.meta && msg.meta.aborted ? 'stopped' : 'done';
+      if (run.status === 'error' && run.open.has('m' + run.steps)) countCall(run.ctx && run.ctx.provider || 'unknown', 0, true);
       for (const k of [...run.open.keys()]) if (!k.startsWith('last:')) closeSpan(run, k, run.status === 'done' ? 'ok' : 'err');
       run.cur = { label: run.status, since: wall(), cat: run.status === 'done' ? 'fs' : 'error' };
       ev(run, 'run_end', { status: run.status, ms: run.t1 - run.t0, error: msg && msg.meta && msg.meta.error ? safe(msg.meta.error, 300) : '' });
       cur.delete(thread.id); hud();
     }, { order: 99 });
+
+    /* ---------- alerts: repeated calls, error streaks, silence. Forge only acts when the user taps Stop or Nudge ---------- */
+    const IDLE_MS = 45000;
+    const NOTE = { loop: 'Note from the user: you keep repeating the same tool call. Stop, look at the results you already have, and try a different approach or finish.', errors: 'Note from the user: several steps failed in a row. Re-read the last error, change your approach, or tell me what is blocking you.', idle: 'Note from the user: nothing has happened for a while. Please continue with the next step, or say what you are waiting for.' };
+    function raise(run, kind, text, n) { const a = run.alerts[kind]; if (a && a.off && n < a.off * 2) return; if (a && !a.off && a.text === text) return; run.alerts[kind] = { kind, text, n, t: wall(), off: 0 }; dirty(); }
+    function failed(run) { run.streak++; if (run.streak >= 3) raise(run, 'errors', run.streak + ' steps failed in a row', run.streak); }
+    function checkIdle() { const t = wall(); for (const run of runs.values()) if (run.status === 'running' && !run.open.has('appr') && t - run.lastAct >= IDLE_MS && !run.alerts.idle) raise(run, 'idle', 'No activity for ' + Math.round(IDLE_MS / 1000) + ' seconds or more (' + (run.cur.tool || 'waiting for the model') + ')', 1); }
+    const openAlerts = () => { const out = []; for (const run of runs.values()) if (run.status === 'running') for (const a of Object.values(run.alerts)) if (!a.off) out.push({ run, a }); return out; };
+    function stopRun(run) { const th = threads.get(run.threadId); if (th) { ev(run, 'user', { did: 'stop' }); DS.agent.stop(th); } }
+    function nudge(run, kind) {
+      const th = threads.get(run.threadId); if (!th || run.status !== 'running') return false;
+      const text = NOTE[kind] || NOTE.idle; const list = notes.get(th.id) || []; list.push(text); notes.set(th.id, list.slice(-3));
+      ev(run, 'user', { did: 'nudge', text }); if (run.alerts[kind]) run.alerts[kind].off = run.alerts[kind].n || 1; dirty(); return true;
+    }
 
     /* ---------- agent's eye: run the app the agent is building, watch it ---------- */
     const NONCE = 'eye' + Math.random().toString(36).slice(2);
@@ -266,7 +291,7 @@ DS.plugin({
 .ob-dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}.ob-dot.running{background:var(--ok);animation:obp 1s infinite}.ob-dot.error,.ob-dot.stopped{background:var(--danger)}
 @keyframes obp{50%{opacity:.35}}
 .ob-scrub{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--line);font:11px var(--mono);color:var(--muted)}.ob-scrub input{flex:1;min-width:0;accent-color:var(--accent)}
-.ob-tabs{display:flex;gap:2px;overflow-x:auto;padding:6px 10px;border-bottom:1px solid var(--line);scrollbar-width:none}.ob-tabs button{flex:none;height:32px;padding:0 12px;border-radius:8px;font-size:12.5px;color:var(--text-2)}.ob-tabs button.on{background:var(--accent-soft);color:var(--accent)}
+.ob-tabs{display:flex;flex-wrap:wrap;gap:2px;padding:6px 10px;border-bottom:1px solid var(--line)}.ob-tabs button{flex:none;height:36px;padding:0 12px;border-radius:8px;font-size:12.5px;color:var(--text-2)}.ob-tabs button.on{background:var(--accent-soft);color:var(--accent)}
 .ob-body{flex:1;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding:12px;min-height:0}
 .ob-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
 .ob-card{background:var(--bg-2);border:1px solid var(--line);border-radius:12px;padding:10px 12px;min-width:0;overflow:hidden}
@@ -294,6 +319,11 @@ DS.plugin({
 .ob-log{font:11.5px/1.5 var(--mono)}.ob-log div{display:flex;gap:8px;padding:2px 0;border-bottom:1px solid var(--line);min-width:0}.ob-log .ts{color:var(--muted);flex:none}.ob-log .k{flex:none;width:76px}.ob-log .d{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--text-2)}
 .ob-empty{color:var(--muted);text-align:center;padding:30px 10px;font-size:13px}
 .ob-svg{width:100%;display:block}.ob-svg text{font:10px var(--mono);fill:var(--muted)}
+.ob-top .icon-btn{flex:none}.ob-scrub .btn{min-height:36px;flex:none}.ob-scrub span{white-space:nowrap;flex:none}
+.ob-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end;margin:8px 12px 0;padding:8px 8px 8px 12px;border-radius:12px;border:1px solid var(--warn);background:var(--card)}.ob-al p{margin:0;flex:1 1 220px;min-width:0;overflow-wrap:anywhere;font-size:13px}.ob-al p b{display:block;color:var(--warn)}.ob-al .btn{min-height:40px}
+.ob-mc{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:10px;margin-bottom:12px}.ob-mc button{display:grid;gap:5px;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid var(--line-2);background:var(--card);min-width:0;font-size:12.5px;align-content:start}.ob-mc button.on{border-color:var(--accent-line)}.ob-mc .hd{display:flex;gap:8px;align-items:center;min-width:0}.ob-mc .hd b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px}.ob-mc em{font:11px var(--mono);color:var(--muted);font-style:normal;flex:none}
+.ob-mc .act{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}.ob-mc .th{color:var(--text-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.5em;overflow-wrap:anywhere}.ob-mc svg{width:100%;height:26px;display:block}
+#ob-hud.warn{border-color:var(--warn)}
 .ob-live-n{animation:obp 1.2s infinite}
 #ob-hud{position:fixed;z-index:85;top:calc(var(--sat) + 58px);right:10px;max-width:min(360px,calc(100vw - var(--rail) - var(--sal) - 20px));display:none;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:99px;background:var(--card-2);border:1px solid var(--accent-line);box-shadow:var(--shadow);font-size:12px;color:var(--text);cursor:pointer}
 #ob-hud.on{display:flex}#ob-hud span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}#ob-hud em{font:11px var(--mono);color:var(--muted);font-style:normal;flex:none}
@@ -357,12 +387,12 @@ DS.plugin({
       const ss = run.searches.filter(inCut); const list = limit ? ss.slice(-limit) : ss;
       if (!list.length) return '<div class="ob-empty">No searches yet.</div>';
       return list.map(s => '<div style="margin-bottom:10px"><span class="ob-q">⌕ ' + esc(s.q) + '</span> <span class="xs muted">' + esc(s.engine) + ' · ' + (s.error ? 'failed' : s.results.length + ' results') + '</span>' +
-        (s.error ? '<div class="xs" style="color:var(--danger);overflow-wrap:anywhere">' + esc(s.error) + '</div>' : s.results.slice(0, limit ? 3 : 10).map(r => { const h = host(r.url); return '<div class="ob-res"><span class="ob-av" style="background:hsl(' + hue(h) + ' 55% 45%)">' + esc((h[0] || '?').toUpperCase()) + '</span><div style="min-width:0"><a href="' + esc(r.url) + '" target="_blank" rel="noopener noreferrer">' + esc(r.title || r.url) + '</a><div class="u">' + esc(h) + '</div>' + (r.snippet ? '<div class="s">' + esc(r.snippet) + '</div>' : '') + '</div></div>'; }).join('')) + '</div>').join('');
+        (s.error ? '<div class="xs" style="color:var(--danger);overflow-wrap:anywhere">' + esc(s.error) + '</div>' : s.results.slice(0, limit ? 3 : 10).map(r => { const h = host(r.url); return '<div class="ob-res"><span class="ob-av" style="background:hsl(' + hue(h) + ' 55% 45%)">' + esc((h[0] || '?').toUpperCase()) + '</span><div style="min-width:0"><a href="' + esc(link(r.url) || '#') + '" target="_blank" rel="noopener noreferrer">' + esc(r.title || r.url) + '</a><div class="u">' + esc(h) + '</div>' + (r.snippet ? '<div class="s">' + esc(r.snippet) + '</div>' : '') + '</div></div>'; }).join('')) + '</div>').join('');
     }
     function pagesHtml(run, limit) {
       const ps = run.pages.filter(inCut); const list = limit ? ps.slice(-limit) : ps;
       if (!list.length) return '<div class="ob-empty">No pages read yet.</div>';
-      return list.map(p => '<div class="ob-page"><div class="row" style="gap:8px;min-width:0"><span class="ob-av" style="background:hsl(' + hue(p.host) + ' 55% 45%)">' + esc((p.host[0] || '?').toUpperCase()) + '</span><div style="min-width:0;flex:1"><a href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer" style="font-size:13px;color:var(--accent);overflow-wrap:anywhere">' + esc(p.title) + '</a><div class="xs muted" style="overflow-wrap:anywhere">' + esc(p.host) + ' · ' + (p.error ? 'failed' : (p.status || '') + ' · ' + p.chars + ' chars · ' + p.links + ' links' + (p.via ? ' · via ' + esc(p.via) : '')) + '</div></div></div>' +
+      return list.map(p => '<div class="ob-page"><div class="row" style="gap:8px;min-width:0"><span class="ob-av" style="background:hsl(' + hue(p.host) + ' 55% 45%)">' + esc((p.host[0] || '?').toUpperCase()) + '</span><div style="min-width:0;flex:1"><a href="' + esc(link(p.url) || '#') + '" target="_blank" rel="noopener noreferrer" style="font-size:13px;color:var(--accent);overflow-wrap:anywhere">' + esc(p.title) + '</a><div class="xs muted" style="overflow-wrap:anywhere">' + esc(p.host) + ' · ' + (p.error ? 'failed' : (p.status || '') + ' · ' + p.chars + ' chars · ' + p.links + ' links' + (p.via ? ' · via ' + esc(p.via) : '')) + '</div></div></div>' +
         (p.error ? '<div class="xs" style="color:var(--danger);overflow-wrap:anywhere">' + esc(p.error) + '</div>' : '<div class="rd">' + esc(limit ? clip(p.text, 500) : p.text) + '</div>') + '</div>').join('');
     }
     function wireframe(eye) {
@@ -422,37 +452,63 @@ DS.plugin({
       return '<div class="xs mono muted" style="overflow-wrap:anywhere;margin-bottom:6px">' + esc(e.path) + '</div>' + img + '<div style="margin-top:8px">' + eyeBadges(e) + '</div><button class="btn sm" data-tab="eye" style="margin-top:8px">Watch it live</button>';
     }
 
+    /* tokens per second, last 30 s, from the text that really streamed in (chars ÷ 4) */
+    function spark(run) {
+      const now = Math.floor(wall() / 1000), v = []; for (let i = 29; i >= 0; i--) v.push(run.rate.get(now - i) || 0); const max = Math.max(1, ...v);
+      return { now: v.slice(-4, -1).reduce((a, b) => a + b, 0) / 3, svg: '<svg viewBox="0 0 120 26" preserveAspectRatio="none" role="img" aria-label="Tokens per second, last 30 seconds">' + v.map((n, i) => n ? '<rect x="' + i * 4 + '" y="' + (26 - 24 * n / max).toFixed(1) + '" width="3" height="' + (24 * n / max).toFixed(1) + '" rx="1" fill="var(--violet)"/>' : '').join('') + '<line x1="0" x2="120" y1="25.5" y2="25.5" stroke="var(--line-2)"/></svg>' };
+    }
+    function missionHtml(sel) {
+      const live = [...runs.values()].filter(r => r.status === 'running'); if (live.length < 2) return '';
+      return '<h4 style="margin:0 0 8px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">Mission control · ' + live.length + ' agents running</h4><div class="ob-mc">' + live.map(r => { const s = spark(r), th = r.thoughts[r.thoughts.length - 1], c = r.cur || {};
+        return '<button data-run="' + r.id + '" class="' + (sel && sel.id === r.id ? 'on' : '') + '"><span class="hd"><i class="ob-dot running" style="background:' + (COL[c.cat] || COL.other) + '"></i><b>' + esc(r.role || (r.parentId ? 'subagent' : 'main')) + ' · ' + esc(r.title) + '</b><em>' + fmtMs(wall() - r.t0) + '</em></span><span class="act">' + esc(c.label || '') + '</span><span class="th">' + (th ? esc(clip(th.text, 160)) : 'No thoughts shown yet.') + '</span>' + s.svg + '<em>' + Math.round(s.now) + ' tok/s · ≈' + tok(r.tokOut) + ' out · ' + r.tools + ' tools' + (r.errors ? ' · ' + r.errors + ' errors' : '') + '</em></button>'; }).join('') + '</div>';
+    }
+    function usageHtml() {
+      const P = Object.entries(usage.prov).sort((a, b) => b[1].n - a[1].n); if (!P.length) return '<div class="ob-empty">No finished model calls yet.</div>';
+      const label = id => { const p = DS.kernel.list('provider').find(x => x.id === id); return p && p.label || id; }, max = Math.max(1, ...P.map(p => p[1].n)), C = Object.entries(usage.claude).sort((a, b) => b[1] - a[1]), cm = Math.max(1, ...C.map(c => c[1]));
+      const bar = (l, r2, w, col) => '<div style="margin:6px 0"><div class="row" style="justify-content:space-between;gap:8px;font-size:12px"><span style="min-width:0;overflow-wrap:anywhere">' + esc(l) + '</span><span class="muted" style="flex:none">' + r2 + '</span></div><div class="ob-bar" style="height:6px"><i style="width:' + w.toFixed(1) + '%;background:' + col + '"></i></div></div>';
+      return P.map(([id, u]) => bar(label(id), u.n + (u.n === 1 ? ' call' : ' calls') + ' · ≈' + tok(u.out) + ' out' + (u.failed ? ' · ' + u.failed + ' failed' : ''), 100 * u.n / max, 'var(--accent)')).join('') + (C.length ? '<h4 style="margin-top:12px">Built-in Claude by tier and effort</h4>' + C.map(([k, n]) => bar(k, n + (n === 1 ? ' call' : ' calls'), 100 * n / cm, 'var(--violet)')).join('') : '') + '<div class="xs muted" style="margin-top:6px">All chats since this page opened.</div>';
+    }
+    function alertsHtml() {
+      const T = { loop: 'Going in circles?', errors: 'Errors in a row', idle: 'Quiet for a while' };
+      return openAlerts().slice(0, 3).map(({ run, a }) => '<div class="ob-al" role="alert"><p><b>' + T[a.kind] + '</b>' + esc((run.role || (run.parentId ? 'subagent' : 'main')) + ': ' + a.text) + '</p><button class="btn sm danger" data-stop="' + run.id + '">Stop</button><button class="btn sm" data-nudge="' + run.id + '" data-kind="' + a.kind + '">Nudge</button><button class="icon-btn" data-hush="' + run.id + '" data-kind="' + a.kind + '" aria-label="Dismiss alert">✕</button></div>').join('');
+    }
+    /* write only what changed: a panel whose HTML is the same keeps its DOM, scroll position and any tap in progress */
+    let paints = 0;
+    function put(node, html) { if (node._h === html) return; node._h = html; node.innerHTML = html; paints++; }
+    function paint(body, sig, skeleton, parts) {
+      if (body._sig !== sig) { body.innerHTML = skeleton; body._sig = sig; body._h = null; }
+      for (const k in parts) { const n = body.querySelector('[data-p="' + k + '"]'); if (n) put(n, parts[k]); }
+    }
+    let held = false;   /* finger down: hold re-renders so the tap lands */
     function render() {
-      if (!root || !root.isConnected) return;
+      if (!root || !root.isConnected || held) return;
       const run = sel();
       const runsBar = root.querySelector('.ob-runs'), body = root.querySelector('.ob-body'), scrub = root.querySelector('.ob-scrub');
       const list = [...runs.values()].filter(r => !r.parentId).slice(-12).reverse();
-      runsBar.innerHTML = list.length ? list.map(r => '<button class="ob-run' + (run && r.id === run.id ? ' on' : '') + '" data-run="' + r.id + '"><i class="ob-dot ' + r.status + '"></i><span>' + esc(r.title) + '</span></button>').join('') : '<span class="xs muted">No runs yet — send a message and watch here.</span>';
+      put(root.querySelector('.ob-alerts'), alertsHtml());
+      put(runsBar, list.length ? list.map(r => '<button class="ob-run' + (run && r.id === run.id ? ' on' : '') + '" data-run="' + r.id + '"><i class="ob-dot ' + r.status + '"></i><span>' + esc(r.title) + '</span></button>').join('') : '<span class="xs muted">No runs yet — send a message and watch here.</span>');
       root.querySelectorAll('.ob-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
-      if (!run) { body.innerHTML = '<div class="ob-empty">Nothing to watch yet.<br><br><button class="btn pri" data-demo>Watch a demo agent build a game</button></div>'; scrub.style.display = 'none'; return; }
+      if (!run) { body._sig = null; body.innerHTML = '<div class="ob-empty">Nothing to watch yet.<br><br><button class="btn pri" data-demo>Watch a demo agent build a game</button></div>'; scrub.style.display = 'none'; return; }
       scrub.style.display = '';
       const rng = scrub.querySelector('input'), lbl = scrub.querySelector('span');
       const end = run.t1 || wall(); if (cutoff === Infinity) rng.value = 1000;
       lbl.textContent = cutoff === Infinity ? (run.status === 'running' ? '● LIVE' : 'end') : '⏪ ' + fmtMs(cutoff - run.t0) + ' / ' + fmtMs(end - run.t0);
       const keepScroll = body.scrollTop;
-      if (tab === 'eye') { renderEye(run, body); return; }
+      if (tab === 'eye') { body._sig = null; renderEye(run, body); return; }
       unmountEye();
       let h = '';
       if (tab === 'overview') {
-        h = nowCard(run) + metrics(run) +
-          '<div class="ob-card" style="margin-bottom:12px"><h4>Timeline' + (kids(run).length ? ' · ' + kids(run).length + ' subagent lane' + (kids(run).length > 1 ? 's' : '') : '') + '</h4>' + swimlane(run, Math.max(280, body.clientWidth - 50)) + '</div>' +
-          '<div class="ob-grid"><div class="ob-card"><h4>Latest reasoning</h4>' + thoughtsHtml(run, 6) + '</div>' +
-          '<div class="ob-card"><h4>Agent\'s eye</h4>' + eyeSummary(run) + '</div>' +
-          '<div class="ob-card"><h4>Searching &amp; finding</h4>' + searchesHtml(run, 2) + '</div>' +
-          '<div class="ob-card"><h4>Pages read</h4>' + pagesHtml(run, 2) + '<h4 style="margin-top:10px">Sites</h4>' + domains(run) + '</div>' +
-          '<div class="ob-card"><h4>Tool flow</h4>' + flowGraph(run) + '</div>' +
-          '<div class="ob-card"><h4>What it saw (last request)</h4>' + (run.ctx ? '<div class="ob-bar">' + [['system', run.ctx.parts.system, 'var(--violet)'], ['tools', run.ctx.toolsTok, '#e3b341'], ['user', run.ctx.parts.user, '#4aa3ff'], ['assistant', run.ctx.parts.assistant, '#3fb950'], ['tool', run.ctx.parts.tool, '#ff9f43']].map(s => '<i style="width:' + (100 * s[1] / Math.max(1, run.ctx.total)).toFixed(1) + '%;background:' + s[2] + '"></i>').join('') + '</div><div class="xs muted" style="margin-top:6px">≈' + tok(run.ctx.total) + ' tokens · ' + run.ctx.tools.length + ' tools · ' + esc(run.ctx.model) + '</div><button class="btn sm" data-tab="context" style="margin-top:8px">Inspect</button>' : '<div class="ob-empty">No model call yet.</div>') + '</div></div>';
+        const K = kids(run).length, card = (k, t) => '<div class="ob-card"' + (k === 'line' ? ' style="margin-bottom:12px"' : '') + '><h4>' + t + '</h4><div data-p="' + k + '"></div></div>';
+        paint(body, 'overview:' + run.id + ':' + K, '<div data-p="mc"></div><div data-p="now"></div><div data-p="met"></div>' + card('line', 'Timeline' + (K ? ' · ' + K + ' subagent lane' + (K > 1 ? 's' : '') : '')) + '<div class="ob-grid">' + card('mind', 'Latest reasoning') + card('eye', 'Agent\'s eye') + card('find', 'Searching &amp; finding') + card('pages', 'Pages read') + card('sites', 'Sites') + card('use', 'Model usage') + card('flow', 'Tool flow') + card('saw', 'What it saw (last request)') + '</div>', {
+          mc: missionHtml(run), now: nowCard(run), met: metrics(run), line: swimlane(run, Math.max(280, body.clientWidth - 50)), mind: thoughtsHtml(run, 6), eye: eyeSummary(run), find: searchesHtml(run, 2), pages: pagesHtml(run, 2), sites: domains(run), use: usageHtml(), flow: flowGraph(run),
+          saw: (run.ctx ? '<div class="ob-bar">' + [['system', run.ctx.parts.system, 'var(--violet)'], ['tools', run.ctx.toolsTok, '#e3b341'], ['user', run.ctx.parts.user, '#4aa3ff'], ['assistant', run.ctx.parts.assistant, '#3fb950'], ['tool', run.ctx.parts.tool, '#ff9f43']].map(s => '<i style="width:' + (100 * s[1] / Math.max(1, run.ctx.total)).toFixed(1) + '%;background:' + s[2] + '"></i>').join('') + '</div><div class="xs muted" style="margin-top:6px">≈' + tok(run.ctx.total) + ' tokens · ' + run.ctx.tools.length + ' tools · ' + esc(run.ctx.model) + '</div><button class="btn sm" data-tab="context" style="margin-top:8px">Inspect</button>' : '<div class="ob-empty">No model call yet.</div>') });
+        return;
       } else if (tab === 'mind') h = '<div class="ob-card">' + thoughtsHtml(run, 0) + '</div>' + (run.says ? '<div class="ob-card" style="margin-top:12px"><h4>Answer so far</h4><div class="sm" style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(clip(run.says, 3000)) + '</div></div>' : '');
       else if (tab === 'web') h = '<div class="ob-grid"><div class="ob-card"><h4>Searches</h4>' + searchesHtml(run, 0) + '</div><div class="ob-card"><h4>Pages read — exactly what the agent got</h4>' + pagesHtml(run, 0) + '</div><div class="ob-card"><h4>Sites</h4>' + domains(run) + '</div></div>';
       else if (tab === 'context') h = '<div class="ob-card">' + contextHtml(run) + '</div>';
       else if (tab === 'tools') h = toolsHtml(run);
-      else if (tab === 'log') h = '<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn sm" data-export>Export run (JSON)</button></div><div class="ob-card">' + logHtml(run) + '</div>';
-      body.innerHTML = h; body.scrollTop = keepScroll;
+      else if (tab === 'log') h = '<div class="row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn sm" data-share>Share replay</button><button class="btn sm" data-export>Export run (JSON)</button></div><div class="ob-card">' + logHtml(run) + '</div>';
+      paint(body, tab, '<div data-p="all"></div>', { all: h }); body.scrollTop = keepScroll;
     }
     function renderEye(run, body) {
       const e = run.eye;
@@ -486,10 +542,14 @@ DS.plugin({
       badge: () => { const n = [...runs.values()].filter(r => r.status === 'running').length; return n ? String(n) : ''; },
       mount(el) {
         ensureCss(); root = el; el.classList.add('ob');
-        el.innerHTML = '<div class="ob-top"><div class="ob-runs"></div></div><div class="ob-scrub"><span>● LIVE</span><input type="range" min="0" max="1000" value="1000" aria-label="Replay position"><button class="btn sm" data-live>Live</button></div><div class="ob-tabs">' + TABS.map(([k, l]) => '<button data-t="' + k + '">' + l + '</button>').join('') + '</div><div class="ob-body"></div>';
+        el.innerHTML = '<div class="ob-top"><div class="ob-runs"></div><button class="icon-btn" data-share title="Share replay (HTML file)" aria-label="Share replay">' + DS.icon('download') + '</button></div><div class="ob-alerts"></div><div class="ob-scrub"><span>● LIVE</span><input type="range" min="0" max="1000" value="1000" aria-label="Replay position"><button class="btn sm" data-live>Live</button></div><div class="ob-tabs">' + TABS.map(([k, l]) => '<button data-t="' + k + '">' + l + '</button>').join('') + '</div><div class="ob-body"></div>';
         const rng = el.querySelector('.ob-scrub input');
         rng.addEventListener('input', () => { const run = sel(); if (!run) return; const end = run.t1 || wall(); const v = +rng.value; cutoff = v >= 1000 ? Infinity : run.t0 + (end - run.t0) * v / 1000; render(); });
+        const up = () => { if (held) { held = false; setTimeout(render, 0); } }; el.addEventListener('pointerdown', () => { held = true; }); addEventListener('pointerup', up); addEventListener('pointercancel', up);
         el.addEventListener('click', async ev2 => {
+          const act = ev2.target.closest('[data-stop],[data-nudge],[data-hush]');
+          if (act) { const d = act.dataset, run = runs.get(d.stop || d.nudge || d.hush); if (!run) return; if (d.stop) stopRun(run); else if (d.nudge) { if (nudge(run, d.kind)) ctx.toast('Note queued: the agent reads it before its next step', 'ok'); } else if (run.alerts[d.kind]) run.alerts[d.kind].off = run.alerts[d.kind].n || 1; drawHud(); render(); return; }
+          if (ev2.target.closest('[data-share]')) { const run = sel(); if (!run) return ctx.toast('No run to share yet', 'warn'); U.download('forge-replay-' + run.id + '.html', replayHtml(run), 'text/html'); ctx.toast('Replay saved as one HTML file. Look through it before you send it on.', 'ok'); return; }
           const r = ev2.target.closest('[data-run]'); if (r) { selected = r.dataset.run; cutoff = Infinity; unmountEye(); render(); return; }
           const tb = ev2.target.closest('[data-t],[data-tab]'); if (tb) { tab = tb.dataset.t || tb.dataset.tab; ctx.data.set('tab', tab); render(); return; }
           if (ev2.target.closest('[data-live]')) { cutoff = Infinity; render(); return; }
@@ -500,14 +560,35 @@ DS.plugin({
         });
         render(); mountEye();
         const iv = setInterval(() => { if (visible() && [...runs.values()].some(r => r.status === 'running')) render(); }, 1000);
-        return () => { clearInterval(iv); unmountEye(); root = null; };
+        return () => { clearInterval(iv); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); unmountEye(); root = null; };
       } });
     if (ctx.rail) ctx.rail({ id: 'observe', icon: 'eye', label: 'Observatory — watch agents live', group: 'top', order: 43, run: () => DS.shell.show('observe'), active: () => DS.shell.current === 'observe' });
     ctx.on('view:show', () => { if (visible()) setTimeout(() => { render(); mountEye(); }, 30); else unmountEye(); });
 
+    /* a replay file that opens anywhere: static HTML, everything escaped and redacted, one nonce'd script for the scrubber */
+    const deepRedact = v => typeof v === 'string' ? (v.startsWith('data:image/') ? v : redact(v)) : Array.isArray(v) ? v.map(deepRedact) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deepRedact(x)])) : v;
+    function replayHtml(run) {
+      const x = s2 => esc(redact(String(s2 == null ? '' : s2))), lanes = [run, ...kids(run)], t0 = Math.min(...lanes.map(r => r.t0)), t1 = Math.max(...lanes.map(r => r.t1 || wall())), nonce = U.uid('n').replace(/[^\w-]/g, '');
+      const at = t => ' data-t="' + Math.max(0, Math.round(t - t0)) + '"', ts = t => '<time>' + esc(fmtMs(Math.max(0, t - t0))) + '</time>', who = r => r === run ? '' : '<b class="who">' + x(r.role || 'subagent') + '</b> ';
+      const all = (k, f) => lanes.flatMap(r => r[k].map(i => ({ i, r }))).sort((a, b) => a.i.t - b.i.t).map(o => f(o.i, o.r)).join('');
+      const a2 = (u, t) => { const l = link(u); return l ? '<a href="' + x(l) + '" rel="noopener noreferrer nofollow" target="_blank">' + x(t || l) + '</a>' : x(t || u); };
+      const sec = (id, t, h) => '<section id="' + id + '"><h2>' + t + '</h2>' + (h || '<p class="mut">None in this run.</p>') + '</section>';
+      const keep = cutoff; let lane = ''; cutoff = Infinity; try { lane = swimlane(run, 960); } finally { cutoff = keep; }
+      const frames = lanes.flatMap(r => r.eye ? r.eye.frames : []).filter(f => /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(f.img)).slice(-8);
+      const says = lanes.filter(r => r.says).map(r => '<div class="it">' + who(r) + '<pre>' + x(r.says) + '</pre></div>').join('');
+      const line = e => { const o = Object.assign({}, e); delete o.t; delete o.k; return Object.entries(o).filter(([, v]) => v !== '' && v != null).map(([k, v]) => k + '=' + (typeof v === 'object' ? JSON.stringify(v) : v)).join('  '); };
+      const js = '(function(){var r=document.getElementById("s"),l=document.getElementById("l"),n=document.querySelectorAll("[data-t]"),d=+r.max,p=document.getElementById("p"),iv=0;function go(){var v=+r.value;for(var i=0;i<n.length;i++)n[i].hidden=+n[i].getAttribute("data-t")>v;l.textContent=(v/1000).toFixed(1)+" s / "+(d/1000).toFixed(1)+" s"}r.oninput=go;p.onclick=function(){if(iv){clearInterval(iv);iv=0;p.textContent="Play";return}if(+r.value>=d)r.value=0;p.textContent="Pause";iv=setInterval(function(){r.value=+r.value+Math.max(50,d/200);go();if(+r.value>=d){clearInterval(iv);iv=0;p.textContent="Play"}},100)};go()})()';
+      return '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'nonce-' + nonce + '\'; base-uri \'none\'; form-action \'none\'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent replay: ' + x(run.title) + '</title><style>:root{--line:#2a3140;--line-2:#3a4356;--card:#171c26;--accent:#5aa7ff;--violet:#a78bfa;--muted:#94a0b4;--danger:#f8706a;--warn:#e3b341;--text:#e9edf5;--text-2:#c3cad8;--mono:ui-monospace,Menlo,Consolas,monospace}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:#0e1219;color:var(--text);font:14.5px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}main{max-width:1000px;margin:auto;padding:20px 16px 60px}h1{font-size:23px;margin:0 0 6px;overflow-wrap:anywhere}h2{font-size:16px;margin:0 0 10px}section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:14px 0;overflow:hidden}.mut,time{color:var(--muted)}time{font:12px var(--mono);margin-right:8px}.it{padding:7px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.it:first-of-type{border-top:0}.tag,.who{font:600 11px var(--mono);color:var(--violet);margin-right:6px}.who{color:var(--accent)}a{color:var(--accent)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 var(--mono);color:var(--text-2);margin:6px 0 0;max-height:300px;overflow:auto}.bar{position:sticky;top:0;display:flex;gap:10px;align-items:center;background:#0e1219;padding:10px 0;z-index:1}.bar input{flex:1;min-width:0;accent-color:var(--accent)}.bar button{min-height:40px;min-width:72px;border-radius:10px;border:1px solid var(--line-2);background:var(--card);color:var(--text);font:inherit}#l{font:12px var(--mono);white-space:nowrap}.ob-svg{width:100%;display:block}.ob-svg text{font:10px var(--mono);fill:var(--muted)}.ob-leg{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-top:8px}.ob-leg i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px}.film{display:flex;flex-wrap:wrap;gap:8px}.film img{height:130px;border-radius:8px;background:#000}.log{font:12px/1.5 var(--mono)}</style></head><body><main><h1>' + x(run.title) + '</h1><p class="mut">' + x(new Date(run.t0).toLocaleString()) + ' · ' + x(run.status) + ' · ' + x(fmtMs(t1 - t0)) + ' · ' + run.steps + ' steps · ' + run.tools + ' tool calls · ' + run.errors + ' errors · about ' + x(tok(run.tokIn)) + ' tokens in, ' + x(tok(run.tokOut)) + ' out' + (lanes.length > 1 ? ' · ' + (lanes.length - 1) + ' subagents' : '') + '</p>' + (run.task ? '<p>' + x(run.task) + '</p>' : '') +
+        '<div class="bar"><button id="p" type="button">Play</button><input id="s" type="range" min="0" max="' + Math.max(1, Math.ceil(t1 - t0)) + '" value="' + Math.max(1, Math.ceil(t1 - t0)) + '" aria-label="Replay position"><span id="l"></span></div>' + sec('timeline', 'Timeline', lane) +
+        sec('thoughts', 'Thoughts', all('thoughts', (h, r) => '<div class="it"' + at(h.t) + '>' + ts(h.t) + who(r) + '<span class="tag">' + x(h.tag) + '</span>' + x(h.text) + '</div>')) +
+        sec('searches', 'Searches', all('searches', (h, r) => '<div class="it"' + at(h.t) + '>' + ts(h.t) + who(r) + '<b>' + x(h.q) + '</b> <span class="mut">' + x(h.engine) + '</span>' + (h.error ? '<div>' + x(h.error) + '</div>' : '<ul>' + h.results.map(z => '<li>' + a2(z.url, z.title) + ' <span class="mut">' + x(z.snippet) + '</span></li>').join('') + '</ul>') + '</div>')) +
+        sec('pages', 'Pages read', all('pages', (h, r) => '<div class="it"' + at(h.t) + '>' + ts(h.t) + who(r) + a2(h.url, h.title) + (h.error ? '<div>' + x(h.error) + '</div>' : '<pre>' + x(clip(h.text, 1500)) + '</pre>') + '</div>')) +
+        (frames.length ? sec('frames', 'Frames from the app it built', '<div class="film">' + frames.map(f => '<img alt="App frame" src="' + f.img + '"' + at(f.t) + '>').join('') + '</div>') : '') + (says ? sec('answer', 'What it wrote', says) : '') +
+        sec('log', 'Log', '<div class="log">' + all('events', (e, r) => '<div class="it"' + at(e.t) + '>' + ts(e.t) + who(r) + '<span class="tag">' + x(e.k) + '</span>' + x(clip(line(e), 500)) + '</div>') + '</div>') + '<p class="mut">Recorded by Forge. Known secret formats were removed; token counts are estimates (characters ÷ 4).</p></main><script nonce="' + nonce + '">' + js + '<\/script></body></html>';
+    }
     function exportRun(run) {
-      return { id: run.id, title: run.title, task: run.task, status: run.status, started: new Date(run.t0).toISOString(), ended: run.t1 ? new Date(run.t1).toISOString() : null, steps: run.steps, tools: run.tools, errors: run.errors, tokensIn: run.tokIn, tokensOut: run.tokOut,
-        spans: run.spans.map(s => ({ kind: s.kind, label: s.label, cat: s.cat, start: s.t0 - run.t0, ms: (s.t1 || wall()) - s.t0, status: s.status })), thoughts: run.thoughts, searches: run.searches, pages: run.pages.map(p => Object.assign({}, p, { text: clip(p.text, 1200) })), files: [...run.files.entries()].map(([p, f]) => ({ path: p, writes: f.writes, bytes: f.bytes })), sites: [...run.sites.entries()], events: run.events, eye: run.eye ? { path: run.eye.path, verdict: verdict(run.eye).t, fps: run.eye.fps, errors: run.eye.errors, console: run.eye.console.slice(-50), stats: run.eye.stats } : null };
+      return deepRedact({ id: run.id, title: run.title, task: run.task, status: run.status, started: new Date(run.t0).toISOString(), ended: run.t1 ? new Date(run.t1).toISOString() : null, steps: run.steps, tools: run.tools, errors: run.errors, tokensIn: run.tokIn, tokensOut: run.tokOut,
+        spans: run.spans.map(s => ({ kind: s.kind, label: s.label, cat: s.cat, start: s.t0 - run.t0, ms: (s.t1 || wall()) - s.t0, status: s.status })), thoughts: run.thoughts, searches: run.searches, pages: run.pages.map(p => Object.assign({}, p, { text: clip(p.text, 1200) })), files: [...run.files.entries()].map(([p, f]) => ({ path: p, writes: f.writes, bytes: f.bytes })), sites: [...run.sites.entries()], events: run.events, eye: run.eye ? { path: run.eye.path, verdict: verdict(run.eye).t, fps: run.eye.fps, errors: run.eye.errors, console: run.eye.console.slice(-50), stats: run.eye.stats } : null });
     }
 
     /* ---------- live HUD on every screen while an agent runs ---------- */
@@ -523,9 +604,10 @@ DS.plugin({
       hudEl.classList.toggle('on', !!on);
       if (!on) return;
       const r = live.find(x => !x.parentId) || live[0]; const c = r.cur || {}; const col = COL[c.cat] || COL.other;
+      const al = openAlerts()[0]; hudEl.classList.toggle('warn', !!al); if (al) { hudEl.innerHTML = '<i class="ob-dot" style="background:var(--warn)"></i><span>⚠ ' + esc(al.a.text) + '</span><em>Open</em>'; return; }
       hudEl.innerHTML = '<i class="ob-dot running" style="background:' + col + '"></i><span>' + esc(c.label || 'working') + '</span><em>' + (live.length > 1 ? live.length + ' agents · ' : '') + fmtMs(wall() - r.t0) + '</em>';
     }
-    ctx.setInterval(() => { if ([...runs.values()].some(r => r.status === 'running')) drawHud(); }, 1000);
+    ctx.setInterval(() => { checkIdle(); if ([...runs.values()].some(r => r.status === 'running')) drawHud(); }, 1000);
     ctx.settings({ id: 'observatory', title: 'Observatory', order: 61, render(node) {
       const s = DS.store.settings();
       node.innerHTML = '<p class="sm">Watches every agent run live: timeline, reasoning, searches, pages read, the app being built, and what the model saw. Nothing leaves your device; secrets are redacted before anything is shown or exported.</p><label class="row sm" style="gap:8px"><input type="checkbox" data-hud' + (s.obsHud === false ? '' : ' checked') + '> Show the live activity pill on other screens</label>';
@@ -545,7 +627,7 @@ DS.plugin({
     function demo() { const t = DS.store.newThread(); DS.shell.show('thread'); DS.agent.run(t, 'watch an agent build a tiny canvas game').catch(() => {}); setTimeout(() => DS.shell.show('observe'), 300); }
     ctx.command({ name: 'observe', desc: 'Open the Observatory (live agent visibility)', run: () => DS.shell.show('observe') });
 
-    const api = { runs: () => [...runs.values()], run: id => runs.get(id), selected: () => sel(), select: id => { selected = id; render(); }, exportRun, verdict, lastFrame, setCutoff: v => { cutoff = v; render(); }, demo };
+    const api = { runs: () => [...runs.values()], run: id => runs.get(id), selected: () => sel(), select: id => { selected = id; cutoff = Infinity; render(); }, exportRun, verdict, lastFrame, replayHtml, usage: () => usage, alerts: openAlerts, nudge, stop: stopRun, paints: () => paints, setCutoff: v => { cutoff = v; render(); }, demo };
     ctx.provide('forge.observe', api);
   }
 });
