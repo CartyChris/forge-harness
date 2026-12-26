@@ -1,16 +1,20 @@
-/* 73-shaders — 10 raw-WebGL fragment-shader wallpapers. No libraries, no textures: one fullscreen triangle + one program per scene.
+/* 73-shaders — 16 raw-WebGL fragment-shader wallpapers. No libraries, no textures: one fullscreen triangle + one program per scene.
    Engine: adaptive resolution (EMA frame time), fps cap, pause when hidden, calm + half fps while typing, reduced-motion = one still frame,
-   context-loss → CSS still. Thumbs share ONE offscreen GL context. Service: forge.shaders { probe, compileErrors, stats, sampleLive, ids }. */
+   context-loss → CSS still. Thumbs share ONE offscreen GL context, freed after 5 s idle. Agent hooks drive uEnergy/uMood; taps drive uRip. Service: forge.shaders { probe, compileErrors, stats, sampleLive, ids }. */
 const SH_HEAD = '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n'
-  + 'uniform vec2 uRes; uniform float uTime; uniform vec2 uMouse; uniform vec3 uAcc; uniform vec3 uVio; uniform vec3 uBg; uniform float uCalm; uniform float uGrain; uniform float uGlow;\n'
+  + 'uniform vec2 uRes; uniform float uTime; uniform vec2 uMouse; uniform vec3 uAcc; uniform vec3 uVio; uniform vec3 uBg; uniform float uCalm; uniform float uGrain; uniform float uGlow; uniform float uEnergy; uniform vec3 uMood; uniform vec4 uRip[4];\n'
   + 'float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}\n'
   + 'float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h21(i),h21(i+vec2(1.,0.)),f.x),mix(h21(i+vec2(0.,1.)),h21(i+vec2(1.,1.)),f.x),f.y);}\n'
   + 'float fbm(vec2 p){float a=.5,s=0.;mat2 m=mat2(1.6,1.2,-1.2,1.6);for(int i=0;i<5;i++){s+=a*vn(p);p=m*p;a*=.5;}return s;}\n'
+  + 'float n3(vec3 p){float i=floor(p.z),f=fract(p.z);f=f*f*(3.-2.*f);return mix(vn(p.xy+i*17.3),vn(p.xy+(i+1.)*17.3),f);}\n'
   + 'vec3 stars(vec2 p,float d){vec2 g=floor(p*d),f=fract(p*d)-.5;float r=h21(g);vec2 o=(vec2(h21(g+7.1),h21(g+3.7))-.5)*.6;float s=smoothstep(.09,0.,length(f-o))*step(.88,r);return vec3(.9,.95,1.)*s*(.55+.45*sin(uTime*2.+r*60.));}\n';
 const SH_FOOT = '\nvec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}\n'
-  + 'void main(){vec2 uv=gl_FragCoord.xy/uRes;vec2 p=(gl_FragCoord.xy-.5*uRes)/uRes.y;vec3 c=max(scene(p,uv),0.);'
+  + 'float b2(vec2 a){a=floor(a);return fract(a.x*.5+a.y*a.y*.75);}\n'
+  + 'void main(){vec2 uv=gl_FragCoord.xy/uRes;vec2 p=(gl_FragCoord.xy-.5*uRes)/uRes.y;float rl=0.;for(int i=0;i<4;i++){vec4 k=uRip[i];if(k.w>0.){vec2 d=p-k.xy;float r=length(d),x=r-k.z*.55;float w=exp(-x*x*260.)*k.w*exp(-k.z*1.6);p+=d/(r+.02)*w*.035;rl+=w;}}'
+  + 'uv=p*uRes.y/uRes+.5;vec3 c=max(scene(p,uv),0.);uv=gl_FragCoord.xy/uRes;c+=mix(uAcc,vec3(1.),.4)*rl*.05;'
+  + 'float ml=dot(c,vec3(.333));c=mix(c,c*.55+uMood*(ml*1.25+.035),uEnergy*.42)*(1.+.22*uEnergy);'
   + 'c+=c*c*.35*uGlow;c=aces(c*1.15);c=pow(c,vec3(1./2.2));float L=dot(c,vec3(.2126,.7152,.0722));c=mix(vec3(L),c,1.25);c=clamp(c,0.,1.);c=mix(c,c*c*(3.-2.*c),.35);vec2 v=uv-.5;c*=1.-.6*dot(v,v);'
-  + 'c+=(h21(gl_FragCoord.xy+fract(uTime*7.)*131.)-.5)*uGrain*(1.-.5*uCalm);gl_FragColor=vec4(c,1.);}\n';
+  + 'c+=(h21(gl_FragCoord.xy+fract(uTime*7.)*131.)-.5)*uGrain*(1.-.5*uCalm);vec2 fc=gl_FragCoord.xy;c+=(b2(fc*.25)*.0625+b2(fc*.5)*.25+b2(fc)-.65)/255.;gl_FragColor=vec4(c,1.);}\n';
 
 const SH_SCENES = {
   aurora: { label: 'Aurora (GPU)', cat: 'gpu', fb: 'aurora', still: 'linear-gradient(180deg,#020814,#06303a 45%,#0a1a2a 55%,#03070c)', glsl: `
@@ -97,11 +101,72 @@ vec3 scene(vec2 p,vec2 uv){float T=uTime*.55;float zc=T*1.6;vec3 ro=vec3(path(zc
  float hit=step(t,13.);float dif=clamp(dot(n,normalize(vec3(.4,.7,-.6))),0.,1.);float fr=pow(1.-abs(dot(n,rd)),3.);
  vec3 base=mix(uVio,uAcc,.5+.5*sin(q.z*.35+T*.3));float lines=smoothstep(.035,0.,abs(fract(q.z*.22-T*.35)-.5))*(.4+.6*fr);
  vec3 c=hit*(base*(.02+.32*dif)+uAcc*fr*1.1+mix(uAcc,vec3(1.),.35)*lines*1.4)+base*g*.9;
- float fog=1.-exp(-t*.28);return mix(c,uBg*.35,fog)*(1.-.3*uCalm);}` }
+ float fog=1.-exp(-t*.28);return mix(c,uBg*.35,fog)*(1.-.3*uCalm);}` },
+  galaxy: { label: 'Spiral galaxy (GPU)', cat: 'gpu', fb: 'warp', still: 'radial-gradient(ellipse 70% 40% at 50% 50%,#fff0d0,#c08a6a 10%,#4a3a8a 32%,#0c0a24 62%,#020208)', glsl: `
+vec3 scene(vec2 p,vec2 uv){vec3 c=stars(p+uMouse*.02,50.)*.7+stars(p*1.6+uMouse*.06,75.)*.5+uBg*.06+vec3(.003,.004,.012);
+ vec2 q=p-uMouse*.05;q=mat2(.92,-.39,.39,.92)*q;q.y/=.46+.06*uMouse.y;float r=length(q)+.001;float lg=log(r+.03);float th=lg*2.7-uTime*.05;
+ vec2 w=mat2(cos(th),-sin(th),sin(th),cos(th))*q;float a=atan(w.y,w.x);float n=fbm(w*7.+3.),m=fbm(w*19.);
+ float arm=pow(.5+.5*cos(a*2.+(n-.5)*2.2),2.2);float disc=exp(-r*3.4)*smoothstep(1.15,.35,r);
+ float dust=smoothstep(.42,.7,fbm(w*11.+9.))*pow(.5+.5*cos(a*2.+.9),2.)*smoothstep(.06,.2,r);
+ vec3 tint=mix(vec3(1.,.78,.5),mix(uVio,uAcc,n)*1.3+.12,smoothstep(.03,.42,r));
+ c+=tint*disc*(.12+2.6*arm*(.35+n*m*2.));c+=vec3(1.,.35,.5)*pow(m,5.)*arm*disc*9.;c+=stars(w,46.)*arm*disc*(5.+6.*uEnergy);
+ c*=1.-.82*dust*smoothstep(1.,.3,r);c+=vec3(1.,.86,.62)*(exp(-r*r*95.)*1.7+exp(-r*11.)*.55)*(1.+.5*uEnergy);return c;}` },
+  rain: { label: 'Rain on glass (GPU)', cat: 'gpu', fb: 'orbs', still: 'radial-gradient(circle at 25% 65%,#c8783a 0,transparent 14%),radial-gradient(circle at 70% 60%,#3a7ac8 0,transparent 16%),linear-gradient(180deg,#060a18,#1c1830 60%,#07080f)', glsl: `
+vec3 city(vec2 p){vec3 c=mix(vec3(.045,.028,.045),vec3(.005,.01,.028),smoothstep(-.4,.38,p.y));c+=vec3(.5,.22,.08)*exp(-abs(p.y+.12)*9.)*.13;
+ for(int l=0;l<4;l++){float fl=float(l);float s=2.6+fl*1.9;vec2 q=p*s+vec2(fl*3.7+uMouse.x*(.5-.1*fl),fl*1.9);vec2 id=floor(q),f=fract(q)-.5;float r=h21(id+fl*13.),r2=h21(id+fl*7.+3.);
+  vec2 o=(vec2(h21(id+3.1),h21(id+8.3))-.5)*.36;float d=length(f-o);float R=.13+.17*r2;float disc=smoothstep(R,R-.045,d)*(.5+.5*smoothstep(R*.45,R,d));
+  float sk=.22*h21(vec2(floor(q.x),fl+2.))-.02;float on=step(.4,r)*smoothstep(sk+.05,sk-.12,p.y);vec3 h=r>.9?vec3(1.,.13,.08):r>.8?uAcc:r>.72?uVio:mix(vec3(1.,.42,.1),vec3(1.,.8,.5),r2);
+  c+=h*disc*on*(.5-.07*fl)*(.35+.65*r2)*(.9+.1*sin(uTime*(.5+r)+r*40.));}return c;}
+vec3 blur(vec2 p){float g=vn(p*3.5+2.);return mix(vec3(.012,.02,.045),mix(vec3(.75,.33,.1),mix(uAcc,uVio,g)*.6,smoothstep(.45,.75,vn(p*2.3+9.))),smoothstep(.2,-.3,p.y)*(.25+.75*g));}
+vec4 drops(vec2 p,float s,float v){vec2 q=p*vec2(s*2.,s);float cx=floor(q.x);q.y+=uTime*v*(.6+h21(vec2(cx,1.)))+h21(vec2(cx,4.))*9.;vec2 id=floor(q),f=fract(q)-.5;float r=h21(id);float on=step(.55,r);
+ float wob=(r-.77)*.9+.05*sin(q.y*5.+r*6.);vec2 d=vec2((f.x-wob)*.5,f.y+.22);d.y*=d.y>0.?.62:1.;float R=.055+.035*h21(id+2.);float l=length(d)/R;float m=smoothstep(1.,.8,l)*on;
+ float tr=smoothstep(.022,.0,abs(d.x))*smoothstep(0.,.08,d.y)*smoothstep(.42,.05,d.y)*on;return vec4(d/R*m,m,tr);}
+vec3 scene(vec2 p,vec2 uv){vec4 a=drops(p,2.4,.2+.3*uEnergy),b=drops(p+3.3,4.6,.11+.2*uEnergy);vec2 g=p*24.;vec2 id=floor(g),f=fract(g)-.5;float r=h21(id);vec2 o=(f-(vec2(r,h21(id+5.))-.5)*.5)/(.07+.13*h21(id+9.));
+ float tiny=smoothstep(1.,.75,length(o))*step(.6,r)*smoothstep(0.,.5,sin(uTime*.2+r*40.));vec4 D=a.z>.01?a:b.z>.01?b:vec4(o*tiny,tiny,0.);float m=D.z,trail=max(a.w,b.w);
+ vec3 c=city(p)*(.8+.2*fbm(p*3.));c=mix(c,blur(p)*1.25+c*.35,trail*.6);vec2 n=D.xy;float rr=dot(n,n);
+ vec3 rf=blur(p-n*.34)*1.5+vec3(.01,.015,.03);rf*=1.-.75*smoothstep(.45,1.,rr);rf+=vec3(.9,.95,1.)*smoothstep(.3,.0,length(n-vec2(-.3,.42)))*.55;rf+=vec3(1.,.6,.3)*smoothstep(-.35,-.95,n.y)*.35;return mix(c,rf,m*.95);}` },
+  clouds: { label: 'Sunrise clouds (GPU)', cat: 'gpu', fb: 'aurora', still: 'linear-gradient(180deg,#27406e,#c98a8a 42%,#ffc27a 54%,#8a5a78 72%,#2a2444)', glsl: `
+float ctop(vec2 x){return -.35+1.15*smoothstep(.3,.9,vn(x*.42+3.));}
+float den(vec3 q,float top){float n=n3(q*1.25)*.54+n3(q*2.7+4.)*.29+n3(q*6.)*.17;return clamp((n-.3-smoothstep(top-1.1,top+.3,q.y)*.42)*3.,0.,1.)*smoothstep(top+.38,top+.05,q.y);}
+vec3 scene(vec2 p,vec2 uv){vec3 rd=normalize(vec3(p.x+uMouse.x*.1,p.y-.12+uMouse.y*.05,1.1));vec3 sd=normalize(vec3(.3,.13,1.));float s=max(dot(rd,sd),0.);
+ vec3 sky=mix(vec3(.36,.13,.085),vec3(.022,.05,.15)+uVio*.05,smoothstep(-.04,.42,rd.y));sky+=vec3(.75,.32,.1)*pow(s,14.)*.42+vec3(1.,.75,.45)*pow(s,1600.)*4.;
+ vec3 ro=vec3(uTime*.07,1.2,uTime*.24);float T=1.;vec3 c=vec3(0.);float j=fract(52.9829*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));float t=.7;
+ for(int i=0;i<50;i++){float st=.07+t*.045;vec3 q=ro+rd*(t+st*j);if(q.y<1.2){float top=ctop(q.xz);float d=den(q,top);if(d>.01){float sh=den(q+sd*.3+vec3(0.,.12,0.),top);
+   float l=clamp(smoothstep(top-.8,top+.2,q.y)*1.25-sh*.8+.1,0.,1.);vec3 k=mix(vec3(.03,.028,.085)+uVio*.035,vec3(.56,.215,.135),l*l);k+=vec3(.8,.34,.12)*pow(s,16.)*(1.-d)*.3;
+   k=mix(k,sky,1.-exp(-t*t*.011));float a=1.-exp(-d*st*9.);c+=k*a*T;T*=1.-a;if(T<.03)break;}}t+=st;}
+ return c+sky*T;}` },
+  deepsea: { label: 'Bioluminescent sea (GPU)', cat: 'gpu', fb: 'orbs', still: 'radial-gradient(circle at 35% 45%,#2ad0d8 0,transparent 12%),radial-gradient(circle at 70% 60%,#7a5cff 0,transparent 12%),linear-gradient(180deg,#0a3a55,#03101f 60%,#01040a)', glsl: `
+vec3 scene(vec2 p,vec2 uv){vec3 c=mix(vec3(.002,.008,.02),vec3(.01,.09,.14),smoothstep(-.5,.7,p.y));
+ float ry=p.x*3.+p.y*.9;c+=vec3(.05,.22,.27)*pow(fbm(vec2(ry+uTime*.05,uTime*.07)),3.)*smoothstep(-.45,.5,p.y)*1.6;
+ for(int i=0;i<7;i++){float fi=float(i);float z=.45+.13*fi;float ph=uTime*(.5+.06*fi)+fi*2.1;float pu=sin(ph*1.6);
+  vec2 o=vec2(.75*sin(fi*2.4+uTime*.035),mod(fi*.29+uTime*.022+.02*pu,1.5)-.75)+uMouse*.06*z;vec2 q=(p-o)/(.13*z);q.x+=.12*sin(ph*.5);
+  vec2 b=q*vec2(1.-.12*pu,1.1+.12*pu);float r=length(b);float dome=smoothstep(1.,.9,r)*smoothstep(-.22,-.05,b.y+.06*cos(b.x*14.));
+  float rim=smoothstep(.55,.98,r)*dome;float ribs=.6+.4*cos(atan(b.x,b.y+.3)*16.);vec3 h=mix(uAcc,uVio,fract(fi*.37))*1.1+.06;
+  float ty=clamp(-b.y/3.4,0.,1.);float sw=.16*sin(b.y*2.6+ph*1.5)*ty*2.;float tx=(b.x-sw)/(1.-.35*ty);float ten=pow(.5+.5*cos(tx*15.),10.)*smoothstep(.85,.6,abs(tx))*step(b.y,-.05)*(1.-ty)*(1.-ty);
+  float k=(.45+.5*z)*(1.+.9*uEnergy);c+=h*(dome*.2*ribs+rim*.85+ten*.5+exp(-r*1.5)*.16)*k;c+=vec3(1.,.95,.9)*exp(-dot(b-vec2(0.,.25),b-vec2(0.,.25))*14.)*.4*k;}
+ for(int l=0;l<2;l++){float fl=float(l);vec2 g=p*(13.+8.*fl)+vec2(sin(uTime*.1+fl),-uTime*.12);vec2 id=floor(g);float r=h21(id+fl);vec2 f=fract(g)-.5-(vec2(r,h21(id+4.))-.5)*.7;c+=mix(uAcc,vec3(.5,1.,.9),.5)*exp(-dot(f,f)*220.)*step(.6,r)*(.5+.5*sin(uTime+r*50.));}
+ return c;}` },
+  ice: { label: 'Ice cavern (GPU)', cat: 'gpu', fb: 'constellation', still: 'radial-gradient(circle at 50% 50%,#e8fbff 0,#7accea 12%,#1f6a9a 38%,#0a2a4a 65%,#020812)', glsl: `
+vec2 pth(float z){return vec2(sin(z*.21)*.9,cos(z*.17)*.6);}
+float ic(vec3 q){vec2 d=q.xy-pth(q.z);float n=n3(q*1.3)*.75+abs(n3(q*2.9)-.5)*.5;return (1.25-length(d*vec2(.85,1.1))-n*.75)*.55;}
+vec3 scene(vec2 p,vec2 uv){float zc=uTime*.45;vec3 ro=vec3(pth(zc),zc);vec3 fw=normalize(vec3(pth(zc+1.4)-pth(zc),1.4));vec3 rt=normalize(cross(vec3(0.,1.,0.),fw)),up=cross(fw,rt);vec2 pp=p+uMouse*.2;
+ vec3 rd=normalize(fw*.95+rt*pp.x+up*pp.y);float t=.05,g=0.;for(int i=0;i<44;i++){float d=ic(ro+rd*t);g+=exp(-abs(d)*9.)*.012;if(d<.004||t>11.)break;t+=d*.9;}
+ vec3 q=ro+rd*t;vec2 e=vec2(.02,0.);vec3 n=normalize(vec3(ic(q+e.xyy)-ic(q-e.xyy),ic(q+e.yxy)-ic(q-e.yxy),ic(q+e.yyx)-ic(q-e.yyx)));
+ float dif=clamp(dot(n,normalize(vec3(.2,.7,.55))),0.,1.),bk=clamp(dot(n,fw),0.,1.),fr=pow(1.-clamp(-dot(n,rd),0.,1.),3.);float vein=pow(1.-abs(n3(q*3.4+7.)*2.-1.),9.);
+ vec3 deep=mix(vec3(.01,.09,.2),uAcc*.35,.3);vec3 c=deep*(.5+dif)+vec3(.25,.62,.82)*(dif*dif*.4+bk*.45)+vec3(.75,.95,1.)*(fr*.45+vein*.22*(1.+2.*uEnergy));
+ c+=vec3(1.)*pow(max(dot(reflect(rd,n),normalize(vec3(.2,.5,.8))),0.),40.)*.8;return mix(c,vec3(.6,.88,1.)*.95,1.-exp(-t*t*.022))+g*vec3(.1,.35,.5);}` },
+  topo: { label: 'Living topography (GPU)', cat: 'gpu', fb: 'grid', still: 'repeating-radial-gradient(ellipse at 40% 70%,#1a6a7a 0 1px,#07131e 2px 16px)', glsl: `
+float hgt(vec2 q){return (vn(q*.55+uTime*.03)*.62+vn(q*1.2-uTime*.045)*.28+vn(q*2.6)*.1)*1.7;}
+vec3 scene(vec2 p,vec2 uv){vec3 ro=vec3(uMouse.x*.5,2.35,uTime*.16);vec3 rd=normalize(vec3(p.x,p.y-.42+uMouse.y*.05,1.));vec3 sky=mix(uBg*.4+uVio*.16+.01,uBg*.2+.004,smoothstep(0.,.35,rd.y));
+ float t=.6,d=1.;for(int i=0;i<52;i++){vec3 q=ro+rd*t;d=q.y-hgt(q.xz);if(d<.002*t||t>16.)break;t+=d*.62;}if(t>16.)return mix(mix(uBg*.4+uVio*.16+.01,mix(uVio,uAcc,.5)*.12,.35),sky+stars(p,60.)*.4,smoothstep(-.12,.1,rd.y));
+ vec3 q=ro+rd*t;float h=hgt(q.xz);vec2 e=vec2(.03,0.);vec3 n=normalize(vec3(hgt(q.xz-e.xy)-hgt(q.xz+e.xy),.06,hgt(q.xz-e.yx)-hgt(q.xz+e.yx)));
+ float sl=length(n.xz)/max(n.y,.2);float w=clamp(.0022*t*(sl+.25)*14./max(-rd.y,.25)*.6,.02,.4);float k=h*14.;float l=smoothstep(w*1.6,w*.4,abs(fract(k)-.5));float k5=h*2.8+.4;float L=smoothstep(w*.5,w*.12,abs(fract(k5)-.5));
+ vec3 hc=mix(uVio,uAcc,smoothstep(.45,1.15,h));float dif=clamp(dot(n,normalize(vec3(-.6,.6,-.3))),0.,1.);float pd=fract(h*.8-uTime*.12)-.5;float pulse=exp(-pd*pd*90.);float far=smoothstep(4.,9.,t);l=mix(l,.3,far);L=mix(L,.12,far);
+ vec3 c=hc*(.03+.17*dif*dif)+hc*l*(.45+.9*uEnergy)+mix(hc,vec3(1.),.45)*L*.75+hc*pulse*(.12+.5*uEnergy);return mix(mix(uBg*.4+uVio*.16+.01,hc*.12,.35),c,exp(-t*t*.03));}` }
 };
 
-DS.plugin({ name: 'forge.shaders', title: 'GPU shader wallpapers', version: '1.0.0', tags: ['ui', 'gpu', 'generative'],
-  description: '10 raw-WebGL fragment-shader wallpapers (no libraries, no textures, one fullscreen triangle each): adaptive resolution, fps cap, pauses when hidden, calms while typing, reduced-motion still frame, context-loss → CSS still.',
+DS.plugin({ name: 'forge.shaders', title: 'GPU shader wallpapers', version: '1.1.0', tags: ['ui', 'gpu', 'generative'],
+  description: '16 raw-WebGL fragment-shader wallpapers (no libraries, no textures, one fullscreen triangle each): adaptive resolution, fps cap, pauses when hidden, calms while typing, reduced-motion still frame, context-loss → CSS still.',
   apply(ctx) {
     const root = document.documentElement;
     const sysReduced = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -122,8 +187,34 @@ DS.plugin({ name: 'forge.shaders', title: 'GPU shader wallpapers', version: '1.0
     const onP = e => { const pt = e.touches ? e.touches[0] : e; if (!pt) return; tx = (pt.clientX / innerWidth) * 2 - 1; ty = 1 - (pt.clientY / innerHeight) * 2; };
     addEventListener('pointermove', onP, { passive: true }); addEventListener('touchmove', onP, { passive: true });
     ctx.effect(() => () => { removeEventListener('pointermove', onP); removeEventListener('touchmove', onP); });
+    /* agent reactivity: hooks set targets, the draw loop eases towards them (no allocation per frame) */
+    const M0 = new Float32Array([.6, .7, .9]), R0 = new Float32Array(16), mood = new Float32Array(M0), rip = new Float32Array(16);
+    const MOODS = { think: [.55, .3, 1], web: [.15, .5, 1], file: [.2, .9, .45], app: [1, .5, .12], error: [1, .12, .12], wait: [1, .72, .1] };
+    let react = ctx.data.get('react', true) !== false, fps30 = !!ctx.data.get('fps30', false), energy = 0, pulse = 0, moodT = M0, moodId = 'neutral', moodNext = '', moodHold = 0, ripN = 0, ripAt = 0; const runs = new Set();
+    const setMood = (id, p, hold) => { moodId = id; moodNext = ''; moodT = MOODS[id] || M0; moodHold = performance.now() + (hold || 0); if (p) pulse = Math.min(.45, pulse + p); };
+    const thenMood = id => { if (performance.now() >= moodHold) setMood(id); else moodNext = id; };
+    const tid = t => (t && t.id) || 'main';
+    const toolMood = n => /^(fs|gh|ide|repo)_|file|patch|grep|glob|^(read|write|edit|list)/i.test(n) ? 'file' : /^app_|artifact|preview|genart|canvas|render_|generate_/i.test(n) ? 'app' : /web|fetch|search|http|browse|cloud_/i.test(n) ? 'web' : 'think';
+    ctx.hook('run:start', d => { runs.add(tid(d && d.thread)); setMood('think', .2); }, { order: 90 });
+    ctx.hook('beforeTool', d => { setMood(toolMood(String((d && d.name) || '')), .3, 1400); }, { order: 90 });
+    ctx.hook('afterTool', d => { const r = d && d.result; if (r && (r.error || r.ok === false || (typeof r === 'string' && /^error\b/i.test(r)))) setMood('error', .3, 2500); thenMood(runs.size ? 'think' : 'neutral'); }, { order: 90 });
+    ctx.hook('run:end', d => { runs.delete(tid(d && d.thread)); if (d && d.msg && d.msg.error) setMood('error', .3, 2500); if (!runs.size) thenMood('neutral'); }, { order: 90 });
+    /* a failed tool never reaches afterTool — its part just turns 'err', so watch the newest part */
+    const errSeen = new WeakSet();
+    ctx.on('msg:update', d => { const ps = d && d.msg && d.msg.parts, p = ps && ps[ps.length - 1]; if (p && p.type === 'tool' && p.status === 'err' && !errSeen.has(p)) { errSeen.add(p); setMood('error', .3, 2500); thenMood(runs.size ? 'think' : 'neutral'); } });
+    ctx.on('approval:open', () => setMood('wait', .2)); ctx.on('approval:result', () => thenMood(runs.size ? 'think' : 'neutral'));
+    const ease = dt => { if (moodNext && performance.now() >= moodHold) setMood(moodNext); const k = Math.min(1, dt * 2.2); pulse *= Math.max(0, 1 - dt * 1.4); const eT = react ? Math.min(1, (runs.size ? .5 : 0) + pulse) : 0; energy += (eT - energy) * k; if (energy < .001) energy = 0; for (let i = 0; i < 3; i++) mood[i] += (moodT[i] - mood[i]) * k; for (let i = 2; i < 16; i += 4) if (rip[i + 1] > 0) { rip[i] += dt; if (rip[i] > 3) rip[i + 1] = 0; } };
+    /* ripples: passive window listeners only — the wallpaper never takes a click from the UI */
+    const addRip = (x, y, a) => { const i = ripN++ % 4 * 4; rip[i] = (x - innerWidth / 2) / innerHeight; rip[i + 1] = .5 - y / innerHeight; rip[i + 2] = 0; rip[i + 3] = a; };
+    const onDown = e => { const t = e.target; if (t && t.closest && t.closest('button,a,input,textarea,select,label,summary,pre,iframe,.card,.wp-card,[role],[contenteditable]')) return; addRip(e.clientX, e.clientY, 1); };
+    const onMove = e => { const n = performance.now(); if (n - ripAt > 700 && e.pointerType === 'mouse') { ripAt = n; addRip(e.clientX, e.clientY, .3); } };
+    addEventListener('pointerdown', onDown, { passive: true }); addEventListener('pointermove', onMove, { passive: true });
+    ctx.effect(() => () => { removeEventListener('pointerdown', onDown); removeEventListener('pointermove', onMove); });
     const typing = () => { const B = ctx.service('forge.backdrops'); return !!(B && B.typing && B.typing()); };
 
+    /* fully covered = an opaque UI layer over all 15 sample points; checked once a second, never per frame */
+    const opaqueAt = (x, y) => { let hit = false; for (let e = document.elementFromPoint(x, y); e && e !== document.body && e !== root; e = e.parentElement) { const c = getComputedStyle(e); if (+c.opacity < 1) return false; if (!hit && /^rgb\(/.test(c.backgroundColor)) hit = true; } return hit; };
+    function covered(host) { if (host.id !== 'fx-bd') return false; for (let i = 0; i < 15; i++) if (!opaqueAt((i % 3 + .5) / 3 * innerWidth, ((i / 3 | 0) + .5) / 5 * innerHeight)) return false; return true; }
     function makeGL(cv, pdb) { const o = { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'low-power', preserveDrawingBuffer: !!pdb };
       let gl = null; try { gl = cv.getContext('webgl2', o); } catch (e) {} if (!gl) try { gl = cv.getContext('webgl', o) || cv.getContext('experimental-webgl', o); } catch (e) {} return gl; }
     function build(gl, key) {
@@ -133,10 +224,10 @@ DS.plugin({ name: 'forge.shaders', title: 'GPU shader wallpapers', version: '1.0
       if (!gl.getProgramParameter(pr, gl.LINK_STATUS) && !gl.isContextLost()) { const m = gl.getProgramInfoLog(pr); gl.deleteProgram(pr); throw new Error(key + ' link: ' + m); }
       gl.detachShader(pr, vs); gl.detachShader(pr, fs); gl.deleteShader(vs); gl.deleteShader(fs);
       const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-      const L = {}; for (const n of ['uRes', 'uTime', 'uMouse', 'uAcc', 'uVio', 'uBg', 'uCalm', 'uGrain', 'uGlow']) L[n] = gl.getUniformLocation(pr, n);
-      return { pr, buf, draw(W, H, t, mx, my, calm, grain) { gl.viewport(0, 0, W, H); gl.useProgram(pr); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      const L = {}; for (const n of ['uRes', 'uTime', 'uMouse', 'uAcc', 'uVio', 'uBg', 'uCalm', 'uGrain', 'uGlow', 'uEnergy', 'uMood', 'uRip']) L[n] = gl.getUniformLocation(pr, n);
+      return { pr, buf, draw(W, H, t, mx, my, calm, grain, en, mood, rip) { gl.viewport(0, 0, W, H); gl.useProgram(pr); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
         const c = COL || readCols(); gl.uniform2f(L.uRes, W, H); gl.uniform1f(L.uTime, t); gl.uniform2f(L.uMouse, mx, my); gl.uniform3fv(L.uAcc, c.acc); gl.uniform3fv(L.uVio, c.vio); gl.uniform3fv(L.uBg, c.bg);
-        gl.uniform1f(L.uCalm, calm); gl.uniform1f(L.uGrain, grain); gl.uniform1f(L.uGlow, .6); gl.drawArrays(gl.TRIANGLES, 0, 3); },
+        gl.uniform1f(L.uCalm, calm); gl.uniform1f(L.uGrain, grain); gl.uniform1f(L.uGlow, .6); gl.uniform1f(L.uEnergy, en || 0); gl.uniform3fv(L.uMood, mood || M0); gl.uniform4fv(L.uRip, rip || R0); gl.drawArrays(gl.TRIANGLES, 0, 3); },
         dispose() { try { gl.deleteProgram(pr); gl.deleteBuffer(buf); } catch (e) {} } };
     }
     const lose = gl => { try { const x = gl.getExtension('WEBGL_lose_context'); x && x.loseContext(); } catch (e) {} };
@@ -149,18 +240,19 @@ DS.plugin({ name: 'forge.shaders', title: 'GPU shader wallpapers', version: '1.0
       let P; try { P = build(gl, key); } catch (e) { lose(gl); cv.remove(); throw e; }
       live.add(gl); st.starts++; st.id = 'gl-' + key;
       const qc = o.quality === 'high' ? 1 : o.quality === 'low' ? .5 : .65; let scale = qc; const dpr = o.dpr || Math.min(devicePixelRatio || 1, 2);
-      const reduced = !!(o.reduced || sysReduced()); let raf = 0, alive = true, lost = false, last = 0, ema = 0, goodMs = 0, T = 3 + Math.random() * 20, mx = tx, my = ty, calm = 0, frames = 0, want = null;
+      const reduced = !!(o.reduced || sysReduced()); let raf = 0, alive = true, lost = false, last = 0, ema = 0, goodMs = 0, T = 3 + Math.random() * 20, mx = tx, my = ty, calm = 0, frames = 0, want = null, slow = false, chk = 0, cov = false;
       const size = () => { const W = Math.max(2, Math.round((host.clientWidth || innerWidth) * dpr * scale)), H = Math.max(2, Math.round((host.clientHeight || innerHeight) * dpr * scale)); if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; } };
-      const draw = () => { size(); P.draw(cv.width, cv.height, T, mx, my, calm, .035); frames++; st.frames++; if (want) { const w = want; want = null; w(Object.assign(sample(gl, cv.width, cv.height), { frames, scale })); } };
-      const step = n => { if (!alive) return; raf = requestAnimationFrame(step); if (document.hidden || lost) { last = 0; return; }
-        const ty_ = typing(); const fps = ((o.quality === 'low') ? 30 : 60) / (ty_ ? 2 : 1); const target = 1000 / fps;
+      const draw = () => { size(); P.draw(cv.width, cv.height, T, mx, my, calm, .035, energy, mood, rip); frames++; st.frames++; if (want) { const w = want; want = null; w(Object.assign(sample(gl, cv.width, cv.height), { frames, scale })); } };
+      const step = n => { if (!alive) return; raf = requestAnimationFrame(step); if (document.hidden || lost) { last = 0; return; } if (n - chk > 1000) { chk = n; cov = covered(host); st.covered = cov; } if (cov) { last = 0; return; }
+        const ty_ = typing(); const fps = ((o.quality === 'low' || fps30 || slow) ? 30 : 60) / (ty_ ? 2 : 1); const target = 1000 / fps;
         if (last && n - last < target - 2) return; const dms = last ? n - last : target; last = n; const dt = Math.min(.1, dms / 1000);
-        ema = ema ? ema * .9 + dms * .1 : dms; st.ema = +ema.toFixed(1);
+        ema = ema ? ema * .9 + dms * .1 : dms; st.ema = Math.round(ema * 10) / 10;
         /* adaptive resolution: slow → step down; keeping up for 2 s → step up (cap = quality) */
         if (ema > Math.max(22, target * 1.35) && scale > .35) { scale = Math.max(.35, scale * .85); goodMs = 0; ema = target; }
+        else if (ema > 30 && !slow && scale <= .35) { slow = true; st.stepDowns = (st.stepDowns || 0) + 1; ema = 1000 / 30; }
         else if (ema < Math.max(12, target * 1.1)) { goodMs += dms; if (goodMs > 2000 && scale < qc) { scale = Math.min(qc, scale * 1.1); goodMs = 0; } } else goodMs = 0;
-        st.scale = +scale.toFixed(3); calm += ((ty_ ? 1 : 0) - calm) * Math.min(1, dt * 3); mx += (tx - mx) * Math.min(1, dt * 4); my += (ty - my) * Math.min(1, dt * 4);
-        T += dt * (o.speed || 1) * (1 - .6 * calm); draw(); };
+        st.scale = Math.round(scale * 1000) / 1000; calm += ((ty_ ? 1 : 0) - calm) * Math.min(1, dt * 3); mx += (tx - mx) * Math.min(1, dt * 4); my += (ty - my) * Math.min(1, dt * 4);
+        ease(dt); T += dt * (o.speed || 1) * (1 - .6 * calm) * (1 + .5 * energy); st.fps = Math.round(1000 / ema); draw(); };
       const onLost = e => { e.preventDefault(); lost = true; st.lost++; cancelAnimationFrame(raf); host.style.background = sc.still; cv.style.display = 'none'; if (!lostToast) { lostToast = true; ctx.toast('The GPU dropped the shader wallpaper — showing a still image instead.', 'warn', 5000); } };
       cv.addEventListener('webglcontextlost', onLost, false);
       if (reduced) draw(); else raf = requestAnimationFrame(step);
@@ -170,21 +262,23 @@ DS.plugin({ name: 'forge.shaders', title: 'GPU shader wallpapers', version: '1.0
     }
 
     /* ---------- thumbs + probe: ONE shared offscreen GL context ---------- */
-    const TH = { cv: null, gl: null, progs: new Map() };
-    function thumbGL(W, H) { if (TH.gl && TH.gl.isContextLost()) { TH.gl = null; TH.progs.clear(); } if (!TH.gl) { TH.cv = document.createElement('canvas'); TH.gl = makeGL(TH.cv, true); } if (TH.gl) { TH.cv.width = W; TH.cv.height = H; } return TH.gl; }
-    function thumbRender(key, W, H, t, m) { const gl = thumbGL(W, H); if (!gl) throw new Error('WebGL unavailable'); let P = TH.progs.get(key); if (!P) { P = build(gl, key); TH.progs.set(key, P); } P.draw(W, H, t, m ? m[0] : 0, m ? m[1] : 0, 0, 0); return gl; }
+    const TH = { cv: null, gl: null, progs: new Map(), t: 0 };
+    const freeThumbs = () => { clearTimeout(TH.t); for (const P of TH.progs.values()) P.dispose(); TH.progs.clear(); if (TH.gl) lose(TH.gl); TH.gl = TH.cv = null; };
+    function thumbGL(W, H) { clearTimeout(TH.t); TH.t = setTimeout(freeThumbs, 5000); if (TH.gl && TH.gl.isContextLost()) { TH.gl = null; TH.progs.clear(); } if (!TH.gl) { TH.cv = document.createElement('canvas'); TH.gl = makeGL(TH.cv, true); } if (TH.gl) { TH.cv.width = W; TH.cv.height = H; } return TH.gl; }
+    function thumbRender(key, W, H, t, m, x) { const gl = thumbGL(W, H); if (!gl) throw new Error('WebGL unavailable'); let P = TH.progs.get(key); if (!P) { P = build(gl, key); TH.progs.set(key, P); } P.draw(W, H, t, m ? m[0] : 0, m ? m[1] : 0, 0, 0, x && x.energy, x && x.mood, x && x.rip); return gl; }
     function thumb(key, cv2d) { try { const W = cv2d.width || 240, H = cv2d.height || 150; thumbRender(key, W, H, 9.5, null); const g = cv2d.getContext('2d'); g.drawImage(TH.cv, 0, 0, W, H); return true; } catch (e) { ctx.log('warn', 'shader thumb ' + key + ': ' + e.message); return false; } }
     function probe(id, o) { o = o || {}; const key = String(id).replace(/^gl-/, ''); if (!SH_SCENES[key]) return { ok: false, err: 'unknown ' + id };
-      try { const gl = thumbRender(key, 160, 100, o.t != null ? o.t : 7.3, o.mouse); return Object.assign({ ok: true, id: 'gl-' + key }, sample(gl, 160, 100)); } catch (e) { return { ok: false, id: 'gl-' + key, err: e.message }; } }
+      try { const gl = thumbRender(key, 160, 100, o.t != null ? o.t : 7.3, o.mouse, o); return Object.assign({ ok: true, id: 'gl-' + key }, sample(gl, 160, 100)); } catch (e) { return { ok: false, id: 'gl-' + key, err: e.message }; } }
     function compileErrors() { const out = {}; for (const k of Object.keys(SH_SCENES)) { const r = probe(k); if (!r.ok) out['gl-' + k] = r.err; } return out; }
-    ctx.effect(() => () => { for (const P of TH.progs.values()) P.dispose(); TH.progs.clear(); if (TH.gl) lose(TH.gl); TH.gl = null; if (cur) cur.stop(); });
+    ctx.effect(() => () => { freeThumbs(); if (cur) cur.stop(); });
 
     for (const [key, sc] of Object.entries(SH_SCENES)) ctx.backdrop({ id: 'gl-' + key, label: sc.label, group: 'gpu', cat: sc.cat, calm: sc.cat === 'calm', still: sc.still, fallback: sc.fb,
       start: (host, o) => start(key, host, o), thumb: cv => thumb(key, cv) });
 
     ctx.provide('forge.shaders', { ids: () => Object.keys(SH_SCENES).map(k => 'gl-' + k), probe, compileErrors, thumb: (id, cv) => thumb(String(id).replace(/^gl-/, ''), cv),
       start: (id, host, o) => start(String(id).replace(/^gl-/, ''), host, o), sampleLive: () => cur ? cur.sampleNext() : Promise.resolve(null), current: () => cur ? { id: 'gl-' + cur.key, frames: cur.frames(), reduced: cur.reduced } : null,
-      stats: () => Object.assign({}, st, { live: live.size, thumbContext: !!TH.gl, thumbPrograms: TH.progs.size }) });
-    ctx.intent({ id: 'gpu-wallpapers', order: 45, match: t => /\b(gpu|shader)\b.*\bwallpapers?\b|\bwallpapers?\b.*\b(gpu|shader)/i.test(t), script: () => [{ say: 'Opening the Wallpapers gallery (GPU shaders)…', tool: { name: 'wallpaper_set', args: { open: true } } }, { final: () => '**10 GPU shader wallpapers** (raw WebGL, no libraries) are in the **GPU shaders** tab. They adapt resolution to keep frame time low and pause when the tab is hidden.' }] });
+      stats: () => Object.assign({}, st, { live: live.size, thumbContext: !!TH.gl, thumbPrograms: TH.progs.size, react, fps30, energy: +energy.toFixed(3), mood: moodId }),
+      options: o => { if (o && 'react' in o) ctx.data.set('react', react = !!o.react); if (o && 'fps30' in o) ctx.data.set('fps30', fps30 = !!o.fps30); return { react, fps30 }; } });
+    ctx.intent({ id: 'gpu-wallpapers', order: 45, match: t => /\b(gpu|shader)\b.*\bwallpapers?\b|\bwallpapers?\b.*\b(gpu|shader)/i.test(t), script: () => [{ say: 'Opening the Wallpapers gallery (GPU shaders)…', tool: { name: 'wallpaper_set', args: { open: true } } }, { final: () => '**16 GPU shader wallpapers** (raw WebGL, no libraries) are in the **GPU shaders** tab. They adapt resolution to keep frame time low and pause when the tab is hidden.' }] });
     ctx.suggest({ id: 'gpu-wallpapers', emoji: '✨', title: 'GPU shader wallpapers', sub: 'Aurora, black hole, synthwave… raw WebGL', prompt: 'show gpu shader wallpapers' });
   } });
