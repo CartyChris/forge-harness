@@ -161,7 +161,7 @@ DS.plugin({
     /* ───────── UI ───────── */
     DS.icons.traces = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9"/><path d="M8 12h10"/><path d="M6 18h7"/><circle cx="16" cy="6" r="1.6"/><circle cx="20" cy="12" r="1.6"/><circle cx="16" cy="18" r="1.6"/></svg>';
     ctx.effect(() => { const s = document.createElement('style'); s.textContent = `
-.u4 .vscroll{padding:12px 16px 40px}.u4 .seg{margin:0 16px 8px;display:flex}.u4 .seg button{flex:1;min-height:36px}
+.u4 .vscroll{padding:12px 16px 40px}.u4 .seg{margin:10px 16px 8px;display:flex}.u4 .seg button{flex:1;min-height:36px}
 .u4 .u4row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}.u4 .u4row .inp,.u4 .u4row .sel{flex:1;min-width:0;min-height:40px}
 .u4run{border:1px solid var(--line);background:var(--card);border-radius:var(--radius);margin:8px 0;overflow:hidden}
 .u4run>.hd{display:flex;gap:8px;align-items:center;padding:10px 12px;min-height:44px;cursor:pointer}.u4run .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}

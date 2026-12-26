@@ -124,7 +124,7 @@ async def main():
         if SHOT: await pg.screenshot(path=os.path.join(SHOT, 'obs-mission.png'))
         check('mission control: one card per agent at the top (role, thought, tok/s sparkline)', mc['n'] == 2 and 'scout' in mc['text'] and 'main' in mc['text'] and 'I will look at <i>step</i>' in mc['text'] and 'tok/s' in mc['text'] and mc['spark'] and mc['first'] and mc['i'] == 0 and mc['over'] <= 0, mc)
         al = await pg.evaluate("DS.service('forge.observe').alerts().map(x => [x.run.role || 'main', x.a.kind, x.a.text])")
-        check('alerts: same call 3 times, and 3 errors in a row', all([r, k] in [a[:2] for a in al] for r in ('main', 'scout') for k in ('loop', 'errors')) and 'fs_read' in str(al) and len(mc['al']) == 3, [al, mc['al']])
+        check('alerts: same call 3 times, and 3 errors in a row', all([r, k] in [a[:2] for a in al] for r in ('main', 'scout') for k in ('loop', 'errors')) and 'fs_read' in str(al) and len(mc['al']) == 2 and 'Errors in a row' in mc['al'][0], [al, mc['al']])
         before = await pg.evaluate("[DS.agent.isRunning(__A), DS.agent.isRunning(__B), window.__seen.some(s => /Note from the user/.test(s[2]))]")
         check('Forge does nothing by itself: both still running, no note sent', before == [True, True, False], before)
         await pg.evaluate("(() => { const r = DS.service('forge.observe').runs().find(r => r.threadId === __B.id); r.lastAct = Date.now() - 46000; })()"); await pg.wait_for_timeout(1300)

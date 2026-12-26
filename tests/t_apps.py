@@ -39,11 +39,11 @@ async def main():
             check(name + ': runs clean in the sandbox (app_inspect)', r['snaps'] > 0 and not r['errors'] and not r['console'] and r['title'] and (r['verdict'] in ('animating', 'static frame') if canvas else r['verdict'] == 'UI rendered') and r['frame'] == canvas, r)
         # standalone: overflow + interaction
         for name in NAMES:
-            html = await pg.evaluate("n => DS.service('forge.starters').html(n)", name); p = os.path.join('/tmp', 'e5_starter_' + name + '.html'); open(p, 'w').write(html)
+            html = await pg.evaluate("n => DS.service('forge.starters').html(n)", name); url = 'http://starter.test/' + name
             for w, h in ((390, 844), (930, 640)):
                 q = await b.new_page(viewport={'width': w, 'height': h}); log = []
                 q.on('pageerror', lambda e: log.append(str(e))); q.on('console', lambda m: log.append(m.type + ': ' + m.text) if m.type in ('error', 'warning') and 'GPU stall' not in m.text and 'swiftshader' not in m.text.lower() else None)
-                await q.goto('file://' + p); await q.wait_for_timeout(500)
+                await q.route('http://starter.test/**', lambda r, h=html: r.fulfill(status=200, content_type='text/html; charset=utf-8', body=h) if r.request.url == url else r.fulfill(status=204)); await q.goto(url)  # http origin: headless Chromium loses file:// localStorage on some reloads, even for a bare page; await q.wait_for_timeout(500)
                 ov = await q.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth")
                 if name == 'arcade':
                     await q.click('#go'); await q.keyboard.down('ArrowRight'); await q.wait_for_timeout(900); await q.keyboard.up('ArrowRight'); await shot(q, f'st-{name}-{w}'); await q.keyboard.press('p'); ok = await q.evaluate("__game.state") == 'pause'

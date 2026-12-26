@@ -176,11 +176,12 @@ DS.plugin({
     function failed(run) { run.streak++; if (run.streak >= 3) raise(run, 'errors', run.streak + ' steps failed in a row', run.streak); }
     function checkIdle() { const t = wall(); for (const run of runs.values()) if (run.status === 'running' && !run.open.has('appr') && t - run.lastAct >= IDLE_MS && !run.alerts.idle) raise(run, 'idle', 'No activity for ' + Math.round(IDLE_MS / 1000) + ' seconds or more (' + (run.cur.tool || 'waiting for the model') + ')', 1); }
     const openAlerts = () => { const out = []; for (const run of runs.values()) if (run.status === 'running') for (const a of Object.values(run.alerts)) if (!a.off) out.push({ run, a }); return out; };
+    const hush = run => { for (const a of Object.values(run.alerts)) a.off = a.off || a.n || 1; };   /* comes back only when it gets twice as bad */
     function stopRun(run) { const th = threads.get(run.threadId); if (th) { ev(run, 'user', { did: 'stop' }); DS.agent.stop(th); } }
     function nudge(run, kind) {
       const th = threads.get(run.threadId); if (!th || run.status !== 'running') return false;
       const text = NOTE[kind] || NOTE.idle; const list = notes.get(th.id) || []; list.push(text); notes.set(th.id, list.slice(-3));
-      ev(run, 'user', { did: 'nudge', text }); if (run.alerts[kind]) run.alerts[kind].off = run.alerts[kind].n || 1; dirty(); return true;
+      ev(run, 'user', { did: 'nudge', text }); hush(run); dirty(); return true;
     }
 
     /* ---------- agent's eye: run the app the agent is building, watch it ---------- */
@@ -322,7 +323,7 @@ DS.plugin({
 .ob-empty{color:var(--muted);text-align:center;padding:30px 10px;font-size:13px}
 .ob-svg{width:100%;display:block}.ob-svg text{font:10px var(--mono);fill:var(--muted)}
 .ob-top .icon-btn{flex:none}.ob-scrub .btn{min-height:36px;flex:none}.ob-scrub span{white-space:nowrap;flex:none}
-.ob-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end;margin:8px 12px 0;padding:8px 8px 8px 12px;border-radius:12px;border:1px solid var(--warn);background:var(--card)}.ob-al p{margin:0;flex:1 1 220px;min-width:0;overflow-wrap:anywhere;font-size:13px}.ob-al p b{display:block;color:var(--warn)}.ob-al .btn{min-height:40px}
+.ob-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end;margin:8px 12px 0;padding:8px 8px 8px 12px;border-radius:12px;border:1px solid var(--warn);background:var(--card)}.ob-al p{margin:0;flex:1 1 270px;min-width:0;overflow-wrap:anywhere;font-size:13px}.ob-al p b{display:block;color:var(--warn)}.ob-al .btn{min-height:40px}
 .ob-mc{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:10px;margin-bottom:12px}.ob-mc button{display:grid;gap:5px;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid var(--line-2);background:var(--card);min-width:0;font-size:12.5px;align-content:start}.ob-mc button.on{border-color:var(--accent-line)}.ob-mc .hd{display:flex;gap:8px;align-items:center;min-width:0}.ob-mc .hd b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px}.ob-mc em{font:11px var(--mono);color:var(--muted);font-style:normal;flex:none}
 .ob-mc .act{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}.ob-mc .th{color:var(--text-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.5em;overflow-wrap:anywhere}.ob-mc svg{width:100%;height:26px;display:block}
 #ob-hud.warn{border-color:var(--warn)}
@@ -345,7 +346,7 @@ DS.plugin({
       const span = Math.max(1000, tEnd - t0), L = 86, H = 26, w = Math.max(200, W - L - 8);
       const x = t => L + Math.max(0, Math.min(w, (t - t0) / span * w));
       let s = '<svg class="ob-svg" viewBox="0 0 ' + (L + w + 8) + ' ' + (lanes.length * (H + 8) + 24) + '" preserveAspectRatio="none" role="img" aria-label="Timeline of model calls and tools">';
-      for (let i = 0; i <= 4; i++) { const tx = L + w * i / 4; s += '<line x1="' + tx + '" x2="' + tx + '" y1="0" y2="' + (lanes.length * (H + 8)) + '" stroke="var(--line)" stroke-width="1"/><text x="' + tx + '" y="' + (lanes.length * (H + 8) + 14) + '" text-anchor="middle">' + fmtMs(span * i / 4) + '</text>'; }
+      for (let i = 0; i <= 4; i++) { const tx = L + w * i / 4; s += '<line x1="' + tx + '" x2="' + tx + '" y1="0" y2="' + (lanes.length * (H + 8)) + '" stroke="var(--line)" stroke-width="1"/><text x="' + tx + '" y="' + (lanes.length * (H + 8) + 14) + '" text-anchor="' + (i === 4 ? 'end' : 'middle') + '">' + fmtMs(span * i / 4) + '</text>'; }
       lanes.forEach((r, li) => {
         const y = li * (H + 8) + 2;
         s += '<text x="4" y="' + (y + H / 2 + 4) + '">' + esc(clip(li ? (r.role || 'subagent') : 'main', 12)) + '</text>';
@@ -472,7 +473,8 @@ DS.plugin({
     }
     function alertsHtml() {
       const T = { loop: 'Going in circles?', errors: 'Errors in a row', idle: 'Quiet for a while' };
-      return openAlerts().slice(0, 3).map(({ run, a }) => '<div class="ob-al" role="alert"><p><b>' + T[a.kind] + '</b>' + esc((run.role || (run.parentId ? 'subagent' : 'main')) + ': ' + a.text) + '</p><button class="btn sm danger" data-stop="' + run.id + '">Stop</button><button class="btn sm" data-nudge="' + run.id + '" data-kind="' + a.kind + '">Nudge</button><button class="icon-btn" data-hush="' + run.id + '" data-kind="' + a.kind + '" aria-label="Dismiss alert">✕</button></div>').join('');
+      const by = new Map(); for (const { run, a } of openAlerts()) by.set(run, (by.get(run) || []).concat(a));
+      return [...by].slice(0, 3).map(([run, as]) => { const a = as[as.length - 1]; return '<div class="ob-al" role="alert"><p><b>' + as.map(z => T[z.kind]).join(' · ') + '</b>' + esc((run.role || (run.parentId ? 'subagent' : 'main')) + ': ' + as.map(z => z.text).join('; ')) + '</p><button class="btn sm danger" data-stop="' + run.id + '">Stop</button><button class="btn sm" data-nudge="' + run.id + '" data-kind="' + a.kind + '">Nudge</button><button class="icon-btn" data-hush="' + run.id + '" data-kind="' + a.kind + '" aria-label="Dismiss alert">✕</button></div>'; }).join('');
     }
     /* write only what changed: a panel whose HTML is the same keeps its DOM, scroll position and any tap in progress */
     let paints = 0;
@@ -550,7 +552,7 @@ DS.plugin({
         const up = () => { if (held) { held = false; setTimeout(render, 0); } }; el.addEventListener('pointerdown', () => { held = true; }); addEventListener('pointerup', up); addEventListener('pointercancel', up);
         el.addEventListener('click', async ev2 => {
           const act = ev2.target.closest('[data-stop],[data-nudge],[data-hush]');
-          if (act) { const d = act.dataset, run = runs.get(d.stop || d.nudge || d.hush); if (!run) return; if (d.stop) stopRun(run); else if (d.nudge) { if (nudge(run, d.kind)) ctx.toast('Note queued: the agent reads it before its next step', 'ok'); } else if (run.alerts[d.kind]) run.alerts[d.kind].off = run.alerts[d.kind].n || 1; drawHud(); render(); return; }
+          if (act) { const d = act.dataset, run = runs.get(d.stop || d.nudge || d.hush); if (!run) return; if (d.stop) stopRun(run); else if (d.nudge) { if (nudge(run, d.kind)) ctx.toast('Note queued: the agent reads it before its next step', 'ok'); } else hush(run); drawHud(); render(); return; }
           if (ev2.target.closest('[data-share]')) { const run = sel(); if (!run) return ctx.toast('No run to share yet', 'warn'); U.download('forge-replay-' + run.id + '.html', replayHtml(run), 'text/html'); ctx.toast('Replay saved as one HTML file. Look through it before you send it on.', 'ok'); return; }
           const r = ev2.target.closest('[data-run]'); if (r) { selected = r.dataset.run; cutoff = Infinity; unmountEye(); render(); return; }
           const tb = ev2.target.closest('[data-t],[data-tab]'); if (tb) { tab = tb.dataset.t || tb.dataset.tab; ctx.data.set('tab', tab); render(); return; }
