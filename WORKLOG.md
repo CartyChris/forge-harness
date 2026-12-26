@@ -10,3 +10,4 @@
 2026-12-26 02:00 all five agents merged; all suites pass; packaged. Forge.html sha256:
 4a6783b09b977e6c0a4d5e4a2ced08d5e1caf9383e787e2a4084e430a2e0d979
 Next: publish artifact (capabilities downloads + sample images), mirror to Mac ~/Developer/forge-harness.
+Published artifact version 1798267566-fed1 (sample images on). Mac was unreachable, mirror still pending.
