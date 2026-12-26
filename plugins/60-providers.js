@@ -2,16 +2,16 @@
    Honest route tags: direct | gateway | origin | local | sim. No fake model names: ids come from ATT lists or live /models. */
 const FP_CAT = {
   pollinations: { name: 'Pollinations (free key)', endpoint: 'https://gen.pollinations.ai/v1/chat/completions', endpoints: ['https://gen.pollinations.ai/v1/chat/completions', 'https://text.pollinations.ai/openai'], epNote: 'Since late 2026 Pollinations asks for a key (401 “A valid API key is required”). Get a free publishable pk_ key at enter.pollinations.ai — it is meant for browser use. Without a key Forge still tries once in case anonymous access returns.', models: ['openai', 'gemini', 'openai-fast', 'openai-large', 'deepseek', 'llama', 'mistral', 'qwen-coder', 'hermes', 'dolphin-mistral'], keyOptional: true, signup: 'https://enter.pollinations.ai', ph: 'pk_… (publishable key, safe in a browser)', route: 'direct', tools: 'prompt', sampling: false },
-  openrouter: { name: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1/chat/completions', models: ['openrouter/auto', 'deepseek/deepseek-chat-v3.2', 'anthropic/claude-sonnet-4.6', 'openai/gpt-5', 'google/gemini-3-flash-preview', 'meta-llama/llama-4-maverick', 'nousresearch/hermes-4-70b', 'cognitivecomputations/dolphin-mistral-24b-venice-edition', 'cognitivecomputations/dolphin-mistral-24b-venice-edition:free', 'nousresearch/hermes-3-llama-3.1-405b:free'], keyless: false, route: 'direct', tools: 'native', sampling: true, signup: 'https://openrouter.ai/keys', ph: 'sk-or-...' },
+  openrouter: { name: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1/chat/completions', models: ['openrouter/auto', 'deepseek/deepseek-chat-v3.2', 'anthropic/claude-sonnet-4.6', 'openai/gpt-5', 'google/gemini-3-flash-preview', 'meta-llama/llama-4-maverick', 'nousresearch/hermes-4-70b', 'cognitivecomputations/dolphin-mistral-24b-venice-edition', { id: 'openrouter/free', free: true }, 'nvidia/nemotron-3.5-lightning:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'z-ai/glm-5.3:free', 'prime-intellect/intellect-4:free', 'recursive/flint-v1.1:free', 'google/gemma-4-26b-a4b-it:free', 'cognitivecomputations/dolphin-mistral-24b-venice-edition:free', 'nousresearch/hermes-3-llama-3.1-405b:free'], keyless: false, route: 'direct', tools: 'native', sampling: true, signup: 'https://openrouter.ai/keys', ph: 'sk-or-...', note: 'Free router openrouter/free and the first six :free ids: openrouter.ai/collections/free-models, read 2026-12-26. The older :free ids at the end were not on that page.' },
   puter: { name: 'Puter.js (origin only)', endpoint: null, models: ['gpt-5-nano', 'gpt-4o-mini', 'claude-3-5-sonnet', 'gemini-1.5-flash', 'deepseek-chat', 'mistral-large', 'llama-3.3-70b', 'cognitivecomputations/dolphin-mistral-24b-venice-edition:free'], keyless: true, route: 'origin', tools: 'prompt', sampling: false },
   uncloseai: { name: 'UncloseAI', endpoint: 'https://uncloseai.com/v1/chat/completions', models: ['hermes-4-70b', 'dolphin-3.0', 'gpt-oss-120b'], keyless: true, route: 'gateway', tools: 'prompt', sampling: false, tag: 'unverified' },
-  orcarouter: { name: 'OrcaRouter (incl. cyber tier)', endpoint: 'https://api.orcarouter.ai/v1/chat/completions', base: 'https://api.orcarouter.ai/v1', discover: 'https://api.orcarouter.ai/v1/models', models: ['orca/orcacyber-flash-1.0', 'orca/orcacyber-ultra-1.0', 'orca/orcacyber-zero-1.5', 'orca/orcacyber-glm-5.3', 'orca/orcacyber-glm-5.3-flash', 'orca/orcacyber-k3.1-pro', 'orca/orcacyber-minimax-m3.1-flash', 'orca/orcacyber-qwen3.8-flash-next', 'orca/orcacyber-mimo-flash', 'orca/orcacyber-hy4', 'orca/orcac2-1.0', 'deepseek/deepseek-v4.1-flash-free', 'deepseek/deepseek-v4-flash-free', 'deepseek/deepseek-v4.1-flash', 'openai/gpt-4o-mini'], keyless: false, tools: 'native', sampling: true, signup: 'https://www.orcarouter.ai/', ph: 'sk-orca-...', tag: 'unverified', note: 'OpenAI-compatible (docs.orcarouter.ai quickstart: base https://api.orcarouter.ai/v1, Bearer sk-orca-…). Model ids from orcarouter.ai/models?tier=cyber, checked 2026-11-08; the live list comes from /v1/models once your key is saved. Browser CORS untested — falls back to your gateway.' },
+  orcarouter: { name: 'OrcaRouter (incl. cyber tier)', endpoint: 'https://api.orcarouter.ai/v1/chat/completions', base: 'https://api.orcarouter.ai/v1', discover: 'https://api.orcarouter.ai/v1/models', models: ['orca/orcacyber-flash-1.0', 'orca/orcacyber-ultra-1.0', 'orca/orcacyber-zero-1.5', 'orca/orcacyber-glm-5.3', 'orca/orcacyber-glm-5.3-flash', 'orca/orcacyber-k3.1-pro', 'orca/orcacyber-minimax-m3.1-flash', 'orca/orcacyber-qwen3.8-flash-next', 'orca/orcacyber-mimo-flash', 'orca/orcacyber-hy4', 'orca/orcac2-1.0', 'deepseek/deepseek-v4.1-flash-1214-free', 'deepseek/deepseek-v4.1-flash-free', 'deepseek/deepseek-v4-flash-free', 'deepseek/deepseek-v4.1-flash', 'openai/gpt-4o-mini'], keyless: false, tools: 'native', sampling: true, signup: 'https://www.orcarouter.ai/', ph: 'sk-orca-...', tag: 'unverified', note: 'OpenAI-compatible (docs.orcarouter.ai quickstart: base https://api.orcarouter.ai/v1, Bearer sk-orca-…). Model ids from orcarouter.ai/models?tier=cyber, checked 2026-11-08; the live list comes from /v1/models once your key is saved. Browser CORS untested — falls back to your gateway.' },
   venice: { name: 'Venice.ai', endpoint: 'https://api.venice.ai/api/v1/chat/completions', base: 'https://api.venice.ai/api/v1', discover: 'https://api.venice.ai/api/v1/models', models: ['venice-uncensored-1-2', 'venice-uncensored', 'dolphin-mistral-24b-venice-edition', 'llama-3.1-70b-uncensored'], keyless: false, route: 'direct', note: 'Venice API docs: browser cross-origin requests accepted from any origin; GET /models works without a key; chat needs an inference key. Free-tier limits not stated.', tools: 'prompt', sampling: true, signup: 'https://venice.ai/', ph: 'venice-...' },
   meganova: { name: 'MegaNova', endpoint: 'https://api.meganova.ai/v1/chat/completions', models: ['meganova-ai/manta-mini-1.0', 'DeepSeek-V3-0324', 'meganova-ai/manta-pro-1.0'], keyless: false, route: 'gateway', tools: 'prompt', sampling: true, signup: 'https://console.meganova.ai/register', ph: 'sk-...' },
   aicommunity: { name: 'AICommunityAPI (raw IP)', endpoint: 'https://193.93.169.64/v1/chat/completions', models: ['deepseek-3.2v-uncensored'], keyless: true, route: 'gateway', tools: 'prompt', sampling: false, off: true, tag: 'unstable', warn: 'Raw-IP endpoint with no verifiable operator or TLS identity. Your prompts go to an unknown server. Off by default.' },
   dulus: { name: 'Dulus', endpoint: 'https://control.dulus.ai/v1/chat/completions', models: ['dulus-uncensored', 'dulus-chat', 'dulus-code'], keyless: false, route: 'gateway', tools: 'prompt', sampling: true, signup: 'https://dulus.ai/', ph: 'dulus-...' },
   g4f: { name: 'g4f multi-provider', endpoints: ['https://g4f.dev/api/openai/chat/completions', 'https://api.aichatfree.info/v1/chat/completions', 'https://aiuncensored.info/api/v1/chat/completions', 'https://darkai.foundation/v1/chat/completions'], models: ['hermes-3', 'gpt-4o-mini', 'llama-3.1-70b', 'deepseek-chat'], keyless: true, route: 'gateway', tools: 'prompt', sampling: false, tag: 'unstable' },
-  nvidia: { name: 'NVIDIA NIM / Build API', endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions', models: ['nvidia/nemotron-3-super-120b-a12b', 'nvidia/nemotron-3-ultra-550b-a55b', 'deepseek-ai/deepseek-v4.1-flash', 'meta/llama-3.1-8b-instruct', 'moonshotai/kimi-k2.5', 'z-ai/glm4.7', 'openai/gpt-oss-20b'], keyless: false, route: 'gateway', tools: 'native', sampling: true, signup: 'https://build.nvidia.com/', ph: 'nvapi-...' }
+  nvidia: { name: 'NVIDIA NIM / Build API', endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions', models: ['nvidia/nemotron-3-super-120b-a12b', 'qwen/qwen4-35b-a3b', 'nvidia/nemotron-3-ultra-550b-a55b', 'deepseek-ai/deepseek-v4.1-flash', 'meta/llama-3.1-8b-instruct', 'moonshotai/kimi-k2.5', 'z-ai/glm4.7', 'openai/gpt-oss-20b'], keyless: false, route: 'gateway', tools: 'native', sampling: true, signup: 'https://build.nvidia.com/', ph: 'nvapi-...', note: 'qwen/qwen4-35b-a3b: free-llm.com December 2026 change list (2026-12-22), read 2026-12-26.' }
 };
 const FP_IDQ = /\b(what|which|who)\b[^?\n]{0,40}\b(model|llm|ai|provider)\b[^?\n]{0,30}\b(are|is|am)\b[^?\n]{0,20}\b(you|this|running|using|routing)\b|\bwhat model (are you|is this|am i (talking|using))|\bwho are you\b|\bmodel identity\b/i;
 const FP_LF = /dolphin|hermes|uncensored|venice-edition|abliterat/i; /* open-weight / less-filtered fine-tunes (neutral tag, no prompt changes) */
@@ -25,7 +25,7 @@ DS.plugin({
     const keys = () => ctx.data.get('keys', {}) || {};
     const sel = () => ctx.data.get('sel', { provider: 'pollinations', model: 'openai-fast' });
     const live = ctx.data.get('live', {}) || {};
-    const toolMode = ctx.data.get('toolMode', {}) || {};
+    const toolMode = ctx.data.get('toolMode', {}) || {}; const toolSess = {}; /* toolSess: models that refused native tools this session */
     let identity = { provider: 'sim', providerName: 'Offline Sim', model: 'sim', requestedModel: 'sim', resolvedModel: 'sim', route: 'sim', gateway: '', free: true, keyless: true, ts: Date.now() };
     let healthProbe = null;
     const isOrigin = () => /^https?:$/.test(location.protocol);
@@ -92,7 +92,7 @@ DS.plugin({
       if (st === 401 || st === 403) why = 'the API key was rejected (' + st + '). Open the Model picker and paste a valid ' + n + ' key.';
       else if (st === 402) why = 'payment required (402): this model needs credits. Pick a FREE model or top up.';
       else if (st === 429) why = 'rate limited (429). Wait a moment, or switch provider/model.';
-      else if (st === 400 && /tool/i.test(t)) why = 'this model rejected native tool calls (400).';
+      else if ([400, 404, 422].includes(st) && /tool|function.?call/i.test(t)) why = 'this model rejected native tool calls (' + st + ').';
       else why = 'HTTP ' + st + '.';
       const e = new Error(n + ': ' + why + (t ? ' Server said: ' + t.slice(0, 220) : '')); e.status = st; e.body = t; try { const ra = res.headers && res.headers.get('retry-after'); if (ra != null && isFinite(+ra)) e.retryAfter = +ra; } catch (_) {} return e;
     }
@@ -140,8 +140,12 @@ DS.plugin({
     }
 
     /* ---------- shared OpenAI-compatible SSE core ---------- */
+    function streamError(er, name) { /* an error object delivered inside a 200 reply */
+      const msg = typeof er === 'string' ? er : String(er.message || er.detail || er.type || JSON.stringify(er)); const code = er && (er.status || er.code || er.type);
+      const st = +code >= 400 && +code < 600 ? +code : /rate.?limit|too many|quota/i.test(code + ' ' + msg) ? 429 : /auth|api.?key/i.test(code + ' ' + msg) ? 401 : /model.*not.?(found|exist)|model_not_found/i.test(code + ' ' + msg) ? 404 : /invalid_request|unsupported/i.test(String(code)) ? 400 : 502;
+      const e = new Error((name || 'Provider') + ': error inside the reply (' + st + '). Server said: ' + msg.slice(0, 220)); e.status = st; e.body = msg; e.inStream = true; return e;
+    }
     async function readSSE(res, onDelta, meta) {
-      const ct = res.headers.get('content-type') || '';
       let content = '', reasoning = '', usage = null; const tcs = [];
       let inThink = false, sawThink = false, pend = '';
       const emitText = t => { /* split inline <think>…</think> only when actually present */
@@ -152,30 +156,53 @@ DS.plugin({
             if (i < 0) { const lt = pend.lastIndexOf('<'); const hold = lt >= 0 && '<think>'.startsWith(pend.slice(lt)) ? pend.slice(lt) : ''; out += pend.slice(0, pend.length - hold.length); pend = hold; break; }
             out += pend.slice(0, i); pend = pend.slice(i + 7); inThink = true; sawThink = true;
           }
-          else { const i = pend.indexOf('</think>'); if (i < 0) { reasoning += pend; onDelta && pend && onDelta({ reasoning: pend }); pend = ''; break; } const r = pend.slice(0, i); reasoning += r; r && onDelta && onDelta({ reasoning: r }); pend = pend.slice(i + 8); inThink = false; }
+          else { const i = pend.indexOf('</think>'); if (i < 0) { const lt = pend.lastIndexOf('<'); if (lt >= 0 && '</think>'.startsWith(pend.slice(lt))) { const r = pend.slice(0, lt); reasoning += r; r && onDelta && onDelta({ reasoning: r }); pend = pend.slice(lt); break; } reasoning += pend; onDelta && pend && onDelta({ reasoning: pend }); pend = ''; break; } const r = pend.slice(0, i); reasoning += r; r && onDelta && onDelta({ reasoning: r }); pend = pend.slice(i + 8); inThink = false; }
         }
         if (out) { content += out; onDelta && onDelta({ content: out }); }
       };
+      let handled = 0, done = false, evName = '';
+      const textOf = v => typeof v === 'string' ? v : Array.isArray(v) ? v.map(p => typeof p === 'string' ? p : (p && typeof p.text === 'string' ? p.text : '')).join('') : '';
+      const slot = tc => { /* some servers omit "index": a new id or name then means a new call */
+        if (tc.index != null) return tc.index; const last = tcs.length - 1;
+        if (tc.id) { const i = tcs.findIndex(c => c && c.id === tc.id); return i >= 0 ? i : tcs.length; }
+        return last < 0 || (tc.function && tc.function.name && tcs[last].name) ? tcs.length : last;
+      };
       const handle = j => {
+        const ch = j.choices && j.choices[0]; const er = j.error || (ch && ch.error) || (evName === 'error' && !ch ? j : null);
+        if (er) throw streamError(er, meta.name);
+        handled++;
         if (j.model && !meta.resolved) { meta.resolved = j.model; }
         if (j.usage) usage = j.usage;
-        const ch = j.choices && j.choices[0]; if (!ch) return;
+        if (!ch) return;
         const dl = ch.delta || ch.message || {};
         for (const k of FP_REASON_KEYS) { const v = dl[k]; if (typeof v === 'string' && v) { reasoning += v; onDelta && onDelta({ reasoning: v }); break; } }
-        if (typeof dl.content === 'string' && dl.content) emitText(dl.content);
-        if (dl.tool_calls) for (const tc of dl.tool_calls) { const i = tc.index || 0; const c = tcs[i] || (tcs[i] = { id: '', name: '', raw: '' }); if (tc.id) c.id = tc.id; if (tc.function) { if (tc.function.name) c.name += tc.function.name; if (tc.function.arguments) c.raw += typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments); } onDelta && onDelta({ toolDelta: { index: i, name: c.name } }); }
+        const ct = textOf(dl.content) || (dl.content == null ? textOf(ch.text) : ''); if (ct) emitText(ct);
+        if (Array.isArray(dl.tool_calls)) for (const tc of dl.tool_calls) { if (!tc) continue; const i = slot(tc); const c = tcs[i] || (tcs[i] = { id: '', name: '', raw: '' }); if (tc.id) c.id = tc.id; if (tc.function) { if (tc.function.name) c.name += tc.function.name; if (tc.function.arguments) c.raw += typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments); } onDelta && onDelta({ toolDelta: { index: i, name: c.name } }); }
       };
-      if (!/event-stream/.test(ct) && /json/.test(ct)) { handle(await res.json()); }
-      else if (!res.body || !res.body.getReader) { const t = await res.text(); for (const l of t.split('\n')) { const d = l.replace(/^data:\s*/, '').trim(); if (d && d !== '[DONE]') { try { handle(JSON.parse(d)); } catch (_) {} } } }
+      const obj = t => { try { const j = JSON.parse(t); return j && typeof j === 'object' ? (Array.isArray(j) ? j[0] : j) : null; } catch (_) { return null; } };
+      /* tolerant SSE reader: any line ending, comments, event names, multi-line data, one JSON per line, or a plain JSON body */
+      let buf = '', data = '', plain = '';
+      const line = l => {
+        if (!l.trim()) { data = ''; evName = ''; if (plain) plain += '\n'; return; }
+        if (l[0] === ':' && !plain) return;
+        const f = /^\s*(data|event|id|retry)\s*:\s?(.*)$/.exec(l);
+        if (!f || plain) { plain += l + '\n'; if (l.trim()[0] === '{' && plain === l + '\n') { const j = obj(l); if (j) { plain = ''; handle(j); } } return; }
+        if (f[1] === 'event') { evName = f[2].trim(); return; } if (f[1] !== 'data') return;
+        const d = f[2].trim(); if (d === '[DONE]') { done = true; return; }
+        data = data ? data + '\n' + f[2] : f[2]; const j = obj(data) || obj(d);
+        if (j) { data = ''; handle(j); } else if (evName === 'error') handle({ error: { message: d } });
+      };
+      const feed = (t, end) => {
+        buf += t; let m;
+        while (!done && (m = /\r\n|\n|\r/.exec(buf))) { if (m[0] === '\r' && m.index === buf.length - 1 && !end) break; const l = buf.slice(0, m.index); buf = buf.slice(m.index + m[0].length); line(l); }
+        if (end && !done) { if (buf) line(buf); buf = ''; if (plain.trim()) { const j = obj(plain); if (j) handle(j); else if (!handled) meta.junk = plain.trim().slice(0, 160); } }
+      };
+      if (!res.body || !res.body.getReader) feed(await res.text(), true);
       else {
-        const rd = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
-        for (;;) {
-          const { done, value } = await rd.read(); if (done) break; buf += dec.decode(value, { stream: true });
-          let idx; while ((idx = buf.indexOf('\n')) >= 0) {
-            const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1); if (!line.startsWith('data:')) continue; const d = line.slice(5).trim(); if (d === '[DONE]') continue;
-            let j; try { j = JSON.parse(d); } catch (_) { continue; } handle(j);
-          }
-        }
+        const rd = res.body.getReader(); const dec = new TextDecoder();
+        try {
+          while (!done) { const r = await rd.read(); if (r.done) { feed(dec.decode(), true); break; } feed(dec.decode(r.value, { stream: true })); }
+        } finally { try { rd.cancel().catch(() => {}); } catch (_) {} } /* also after an error: never leave the socket open */
       }
       if (pend) { if (inThink) { reasoning += pend; onDelta && onDelta({ reasoning: pend }); } else { content += pend; onDelta && onDelta({ content: pend }); } }
       void sawThink;
@@ -221,7 +248,8 @@ DS.plugin({
         setIdentity(Object.assign(base, { route: 'origin', gateway: 'puter.js' }));
         const p = parsePromptTools(content, tools); return { content: p.clean, reasoning: '', toolCalls: p.calls, usage: null };
       }
-      let mode = toolMode[pid + '/' + model] || C.tools; if (!tools || !tools.length) mode = 'none';
+      let mode = toolSess[pid + '|' + model] || toolMode[pid + '/' + model] || C.tools; if (!tools || !tools.length) mode = 'none';
+      let got = false; const show = onDelta; onDelta = d => { if (d && (d.content || d.reasoning || d.toolDelta)) got = true; show && show(d); };
       const go = async m => {
         let msgs = m === 'native' ? messages : flattenForPrompt(messages);
         if (m === 'prompt') msgs = [Object.assign({}, msgs[0], { content: msgs[0].content + '\n\n' + toolPrompt(tools) })].concat(msgs.slice(1));
@@ -236,10 +264,12 @@ DS.plugin({
           try {
             const res = await gateway.fetch(u, { method: 'POST', headers, body: JSON.stringify(body), signal }, { direct: true, pid, local: !!C.local });
             if (!res.ok) { lastErr = await httpError(res, pid); markStatus(pid, false, lastErr.message); if (C.endpoints && (res.status >= 500 || res.status === 404) && u !== urls[urls.length - 1]) { ctx.log('warn', C.name + ': ' + u + ' → ' + res.status + ', trying next endpoint'); continue; } if (res.status === 400 && /stream/i.test(lastErr.body || '') && body.stream) { lastErr.noStream = true; } throw lastErr; }
-            const meta = {}; const out = await readSSE(res, onDelta, meta); markStatus(pid, true, (meta.resolved || model) + ' via ' + (res._route || C.route) + (urls.length > 1 ? ' @ ' + new URL(u).host : ''));
+            const meta = { name: C.name }; const out = await readSSE(res, onDelta, meta);
+            if (!quiet && !out.content.trim() && !out.reasoning.trim() && !out.toolCalls.length) { const e = new Error(C.name + ': empty reply (HTTP ' + res.status + ' with no text).' + (meta.junk ? ' Server sent: ' + meta.junk : '')); e.status = 502; e.emptyReply = true; throw e; }
+            markStatus(pid, true, (meta.resolved || model) + ' via ' + (res._route || C.route) + (urls.length > 1 ? ' @ ' + new URL(u).host : ''));
             setIdentity(Object.assign(base, { resolvedModel: meta.resolved || model, route: res._route || C.route, gateway: res._gateway || '' }));
             return out;
-          } catch (e) { if (e.name === 'AbortError' || e.status) throw e; lastErr = e; markStatus(pid, false, e.message); if (!C.endpoints) throw e; }
+          } catch (e) { if (e.name === 'AbortError') throw e; if (e.emptyReply || e.inStream || !e.status) markStatus(pid, false, e.message); if (e.emptyReply && u !== urls[urls.length - 1]) { lastErr = e; continue; } if (e.status || got) throw e; lastErr = e; if (!C.endpoints) throw e; }
         }
         throw lastErr || new Error(C.name + ': all endpoints failed.');
       };
@@ -247,7 +277,7 @@ DS.plugin({
       try { out = await go(mode); }
       catch (e) {
         if (e.noStream && C.custom) { C.stream = false; ctx.toast(C.name + ': streaming rejected — retrying without stream.', 'warn'); out = await go(mode); }
-        else if (mode === 'native' && e.status === 400 && /tool/i.test(e.body || '')) { toolMode[pid + '/' + model] = 'prompt'; ctx.data.set('toolMode', toolMode); ctx.toast('Model rejected native tools — switched to prompt-based tool calls.', 'warn'); out = await go('prompt'); mode = 'prompt'; }
+        else if (mode === 'native' && !got && [400, 404, 422].includes(e.status) && /tool|function.?call/i.test(e.body || '')) { toolSess[pid + '|' + model] = 'prompt'; ctx.toast('Model rejected native tools — switched to prompt-based tool calls.', 'warn'); out = await go('prompt'); mode = 'prompt'; }
         else if (ctx.data.get('autoFallback', false) && pid !== 'pollinations' && e.name !== 'AbortError') { ctx.toast(e.message.slice(0, 120) + ' — falling back to Pollinations.', 'warn', 5000); return streamFor('pollinations', { messages, tools, signal, onDelta, temperature }); }
         else throw e;
       }
