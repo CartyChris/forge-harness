@@ -5,7 +5,9 @@ const TV = DS.threadView = {
   mount(root) {
     this.root = root; root.innerHTML = '<div class="thread-v"><div id="msgs"><div class="msgs-in" id="msgs-in"></div></div><div id="planbar"></div><div id="composer"></div></div>';
     this.msgsEl = $('#msgs', root); this.inEl = $('#msgs-in', root); this.buildComposer();
-    this.msgsEl.addEventListener('scroll', () => { this.stick = this.msgsEl.scrollHeight - this.msgsEl.scrollTop - this.msgsEl.clientHeight < 90; });
+    this.jumpEl = el('button', { id: 'jump', type: 'button', hidden: '' }); $('#composer', root).appendChild(this.jumpEl); this.jumpEl.onclick = () => { this.scroll(true); };
+    this.msgsEl.addEventListener('scroll', () => { this.stick = this.msgsEl.scrollHeight - this.msgsEl.scrollTop - this.msgsEl.clientHeight < 90; if (this.stick) this._new = false; this.syncJump(); }, { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(() => { const th = Store.activeThread(); if (this.stick && th && th.messages.length) this.msgsEl.scrollTop = this.msgsEl.scrollHeight; }).observe(this.inEl); /* late growth (images, plugin buttons) keeps the bottom pinned */
     const b = DS.bus;
     b.on('thread:switch', () => this.renderAll()); b.on('workspace:switch', () => this.renderAll());
     /* coalesce streaming updates: at most one render per frame (and ≥ 80 ms apart for very long answers) instead of one per token */
@@ -24,17 +26,24 @@ const TV = DS.threadView = {
     b.on('plan:update', ({ }) => this.renderPlan()); b.on('contrib:change', e => { if (['composerPill', 'composerAction', 'suggestion'].includes(e.point)) { this.renderPills(); if (e.point === 'suggestion') this.renderAll(); } });
     this.renderAll();
   },
-  onShow() { this.renderAll(); setTimeout(() => { const th = Store.activeThread(); if (!th || !th.messages.length) this.msgsEl.scrollTop = 0; else this.scroll(true); }, 30); },
-  scroll(force) { if (force || this.stick) this.msgsEl.scrollTop = this.msgsEl.scrollHeight; },
+  onShow() { this.renderAll(); setTimeout(() => { const th = Store.activeThread(); if (!th || !th.messages.length) this.msgsEl.scrollTop = 0; else if (this.stick) this.scroll(true); }, 30); },
+  topTurn() { const y = this.msgsEl.getBoundingClientRect().top; for (const n of this.inEl.children) { const b = n.getBoundingClientRect(); if (b.bottom > y && n.dataset.id) return { id: n.dataset.id, y: b.top }; } return null; },
+  scroll(force) {
+    if (this._bulk) return; /* one scroll after the whole list is built, not one layout per message */
+    if (force) { this.stick = true; this._new = false; } if (!this.stick) { if (DS.agent.isRunning(Store.activeThread())) this._new = true; return this.syncJump(); }
+    this.msgsEl.scrollTop = this.msgsEl.scrollHeight; this.syncJump();
+  },
+  syncJump() { const j = this.jumpEl; if (!j) return; const th = Store.activeThread(); j.hidden = this.stick || !th || !th.messages.length; const k = this._new ? 'New text' : 'Jump to latest'; if (j._k !== k) { j._k = k; j.innerHTML = DS.icons.chev + '<span>' + k + '</span>'; j.classList.toggle('new', !!this._new); } },
   /* ---------- message list ---------- */
   renderAll() {
-    if (!this.inEl) return; const th = Store.activeThread(); this.nodes.clear(); this.inEl.innerHTML = '';
+    if (!this.inEl) return; const th = Store.activeThread(); const keep = !this.stick && th && this._thId === th.id ? this.topTurn() : null; this._thId = th && th.id; this.nodes.clear(); /* a reader who scrolled up stays where they are */ this.inEl.innerHTML = '';
     if (!th || !th.messages.length) { this.renderEmpty(); this.renderPlan(); return; }
-    for (const m of th.messages) this.inEl.appendChild(this.buildMsg(m, th)); this.renderPlan(); this.scroll(true);
+    this._bulk = true; const fr = document.createDocumentFragment(); try { for (const m of th.messages) fr.appendChild(this.buildMsg(m, th)); } finally { this._bulk = false; } this.inEl.appendChild(fr); this.inEl.classList.toggle('long', th.messages.length > 30); this.renderPlan();
+    const kn = keep && this.nodes.get(keep.id); if (kn) { this.msgsEl.scrollTop += kn.el.getBoundingClientRect().top - keep.y; this.syncJump(); } else this.scroll(true);
   },
   renderEmpty() {
     const sugg = DS.kernel.list('suggestion'); const live = DS.providers.isLive();
-    const e = el('div', { class: 'empty' }, '<svg style="width:54px;height:54px" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="var(--card)"/><path d="M14 44h36l-6-10H30l-4-8h-6z" fill="var(--accent)"/><rect x="20" y="46" width="24" height="5" rx="2" fill="#ff8a3d"/></svg><h1>What are we forging?</h1><p>' + (live ? 'Connected to <b>' + esc(Store.settings().baseUrl.replace(/^https?:\/\//, '')) + '</b>' : 'Running on the <b>offline Sim</b>; add a key in Settings for live models') + ' · everything here is a plugin.</p><div class="sugg"></div>');
+    const e = el('div', { class: 'empty' }, '<svg style="width:54px;height:54px" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="var(--card)"/><path d="M14 44h36l-6-10H30l-4-8h-6z" fill="var(--accent)"/><rect x="20" y="46" width="24" height="5" rx="2" fill="#ff8a3d"/></svg><h1>What are we forging?</h1><p>' + (live ? 'Using <b>' + esc(DS.agent.model('executor')) + '</b>' : DS.shell.engine() === 'free fallback' ? 'No key set, so Forge uses the <b>free fallback</b> models and drops to the offline demo if none answer' : 'Running the <b>offline demo</b>; add a key in Settings for live models') + '. Everything here is a plugin.</p><div class="sugg"></div>');
     const box = $('.sugg', e); const LIM = 6; let more = null; sugg.forEach((s, i) => { const b = el('button', { class: 'sg' }, '<span class="em">' + esc(s.emoji || '✦') + '</span><span><b>' + esc(s.title) + '</b><span class="s">' + esc(s.sub || '') + '</span></span>'); b.onclick = () => { if (s.run) s.run(); else this.submit(s.prompt); }; if (i >= LIM) { b.style.display = 'none'; b.dataset.more = '1'; } box.appendChild(b); }); if (sugg.length > LIM) { more = el('button', { class: 'sg more', style: 'justify-content:center;opacity:.85' }, '<span><b>More ideas</b><span class="s">+' + (sugg.length - LIM) + ' starters</span></span>'); more.onclick = () => { box.querySelectorAll('[data-more]').forEach(x => { x.style.display = ''; }); more.remove(); }; box.appendChild(more); }
     this.inEl.appendChild(e);
   },

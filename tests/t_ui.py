@@ -81,6 +81,11 @@ async def size(b, w, h):
         await pg.wait_for_timeout(300)
         if await pg.locator('.sheet-wrap').count(): check(f'{tag} {n}', not (r := await pg.evaluate(AUDIT, '.sheet-wrap')), r); await shot(n.replace(' ', '-'))
         await pg.evaluate("document.querySelectorAll('.sheet-wrap').forEach(x => x.remove())")
+    j = await pg.evaluate("""async () => { const t = DS.store.newThread(), W = ms => new Promise(r => setTimeout(r, ms)), el = document.querySelector('#msgs'); for (let i = 0; i < 220; i++) t.messages.push({ id: 'lu' + i, role: 'user', content: 'q ' + i, ts: 1 }, { id: 'la' + i, role: 'assistant', ts: 1, meta: { startedAt: 1, endedAt: 2 }, parts: [{ type: 'text', text: 'answer ' + i + ' ' + 'lorem ipsum '.repeat(40) }] });
+      DS.shell.show('thread'); DS.threadView.renderAll(); await W(200); const gap = () => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), J = document.querySelector('#jump'), o = { bottom: gap(), hid0: J.hidden, cv: getComputedStyle(document.querySelector('.turn')).contentVisibility };
+      el.scrollTop -= 2000; await W(100); o.shown = !J.hidden; const top = DS.threadView.topTurn(); const p = DS.agent.run(t, 'list the files', {}); await p; await W(200); o.moved = Math.round(Math.abs(document.querySelector('[data-id=' + top.id + ']').getBoundingClientRect().top - top.y)); o.up = gap() > 500; J.click(); await W(200); o.back = gap(); o.hid1 = J.hidden;
+      document.querySelector('[data-id=la3]').scrollIntoView(); await W(150); const r = document.querySelector('[data-id=la3]').getBoundingClientRect(); o.anchor = r.top > -50 && r.top < innerHeight; return o; }""")
+    check(f'{tag} 440-message thread: bottom exact, reader not dragged, jump button works, anchors land', j['bottom'] <= 2 and j['hid0'] and j['cv'] == 'auto' and j['shown'] and j['moved'] < 40 and j['up'] and j['back'] <= 2 and j['hid1'] and j['anchor'], j)
     check(f'{tag} no page errors', not errs, errs[:3]); await ctx.close()
 async def main():
     async with async_playwright() as pw:

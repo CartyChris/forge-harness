@@ -28,13 +28,15 @@ const UI = DS.shell = {
     for (const [k, v] of Object.entries(t.vars || {})) { root.style.setProperty(k, v); this.themeVars.push(k); }
     root.style.setProperty('--fs', s.fontScale || 1); const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = (t.vars && t.vars['--bg']) || '#0a0c10';
   },
+  /* what answers right now when no live provider is set: same words in header, status bar and welcome */
+  engine() { return DS.providers.pick().id === 'free-fallback' ? 'free fallback' : 'offline sim'; },
   /* ---------- header ---------- */
   buildHeader() { this.renderHeader(); },
   renderHeader() {
     const h = $('#hdr'); const s = Store.settings(); const th = Store.activeThread(); const tier = Guard.tier(th); const run = DS.agent.isRunning(th); const mode = (th && th.mode) || s.mode;
     const bridge = DS.bridge.status === 'online';
     h.innerHTML = '<button class="icon-btn menu-btn" data-a="side" aria-label="Toggle sidebar" aria-controls="side">' + DS.icons.sidebar + '</button>' +
-      '<div class="grow"><div class="title">' + esc(this.current === 'thread' ? (th ? th.title : 'Forge') : ((this.views().find(v => v.id === this.current) || {}).title || 'Forge')) + '</div><div class="hsub">' + esc(Store.ws().name) + (DS.providers.isLive() ? ' · ' + esc(DS.agent.model('executor')) : ' · offline sim') + (run ? ' · <span style="color:var(--accent)">working…</span>' : '') + '</div></div>' +
+      '<div class="grow"><div class="title">' + esc(this.current === 'thread' ? (th ? th.title : 'Forge') : ((this.views().find(v => v.id === this.current) || {}).title || 'Forge')) + '</div><div class="hsub">' + esc(Store.ws().name) + (DS.providers.isLive() ? ' · ' + esc(DS.agent.model('executor')) : ' · ' + this.engine()) + (run ? ' · <span style="color:var(--accent)">working…</span>' : '') + '</div></div>' +
       '<button class="hchip" data-a="mode" title="Agent mode"><span class="muted">mode</span><b>' + esc(mode) + '</b></button>' +
       '<button class="hchip" data-a="bridge" title="Local bridge"><span class="dot' + (bridge ? ' ok' : '') + '"></span></button>' +
       '<button class="hchip" data-a="tier" title="Permission tier"><b style="color:var(--' + ({ ok: 'ok', acc: 'accent', warn: 'warn', err: 'danger' }[tier.tone]) + ')">' + esc(tier.label) + '</b></button>';
