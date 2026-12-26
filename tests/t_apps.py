@@ -43,7 +43,7 @@ async def main():
             for w, h in ((390, 844), (930, 640)):
                 q = await b.new_page(viewport={'width': w, 'height': h}); log = []
                 q.on('pageerror', lambda e: log.append(str(e))); q.on('console', lambda m: log.append(m.type + ': ' + m.text) if m.type in ('error', 'warning') and 'GPU stall' not in m.text and 'swiftshader' not in m.text.lower() else None)
-                await q.route('http://starter.test/**', lambda r, h=html: r.fulfill(status=200, content_type='text/html; charset=utf-8', body=h) if r.request.url == url else r.fulfill(status=204)); await q.goto(url)  # http origin: headless Chromium loses file:// localStorage on some reloads, even for a bare page; await q.wait_for_timeout(500)
+                await q.route('http://starter.test/**', lambda r: r.fulfill(status=200, content_type='text/html; charset=utf-8', body=html) if r.request.url == url else r.fulfill(status=204)); await q.goto(url)  # http origin: headless Chromium loses file:// localStorage on some reloads, even for a bare page; await q.wait_for_timeout(500)
                 ov = await q.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth")
                 if name == 'arcade':
                     await q.click('#go'); await q.keyboard.down('ArrowRight'); await q.wait_for_timeout(900); await q.keyboard.up('ArrowRight'); await shot(q, f'st-{name}-{w}'); await q.keyboard.press('p'); ok = await q.evaluate("__game.state") == 'pause'

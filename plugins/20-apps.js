@@ -92,7 +92,7 @@ DS.plugin({
 .ap-full{position:fixed!important;top:0;right:0;bottom:0;left:0;z-index:9999;height:auto!important}
 .pv-bar{display:flex;gap:6px;padding:8px 16px;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--line)}
 .pv-wrap{flex:1;min-height:0;display:flex;justify-content:center;align-items:flex-start;padding:10px;overflow:auto;background:var(--bg-2)}
-.pv-mid{position:relative;flex:1;min-height:0;display:flex}.pv-bar .seg button{min-height:40px;min-width:40px;padding:0 9px}.pv-bar .btn.sm{min-height:40px}.pv-bar .sel{flex:1 1 170px}
+.pv-mid{position:relative;flex:1;min-height:0;display:flex}.pv-bar .seg button{min-height:40px;min-width:40px;padding:0 8px}@media (max-width:480px){.pv-bar{padding:8px!important}}.pv-bar .btn.sm{min-height:40px}.pv-bar .sel{flex:1 1 170px}
 .pv-err{position:absolute;top:8px;left:8px;right:8px;z-index:3;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end;padding:8px 8px 8px 12px;border-radius:12px;background:var(--card);color:var(--text);border:1px solid var(--danger);box-shadow:0 8px 24px #0006;font-size:13px}.pv-err[hidden]{display:none}
 .pv-err .m{flex:1 1 280px;min-width:0;max-height:88px;overflow:auto;overflow-wrap:anywhere;font:12px/1.45 var(--mono)}.pv-err .m b{display:block;font:600 13px/1.4 inherit;color:var(--danger)}.pv-err .btn{min-height:40px}
 .pv-new{padding:16px;color:#222;height:100%;overflow:auto;background:#f6f7fb}.pv-new h3{margin:0 0 4px;font-size:17px}.pv-new p{margin:0 0 12px;font-size:13px;color:#555}.pvst-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:10px}
