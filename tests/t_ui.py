@@ -36,6 +36,7 @@ AUDIT = r"""(scope) => {
     if (/auto|scroll|hidden/.test(c.overflowX) && c.display.includes('flex') && c.flexDirection === 'row' && e.clientHeight < 60 && oy > 3 && e.querySelector('button')) out.push('SQUASHED ' + nm(e) + ' h=' + e.clientHeight + ' needs ' + e.scrollHeight); }
   for (const e of all) { if (!e.matches('button,a[href],input,select,textarea,[role=button],[role=tab],[data-click]')) continue; const r = e.getBoundingClientRect(); if (r.width < 2 || r.height < 2 || S(e).pointerEvents === 'none') continue;
     const k = clip(e.parentElement, r); const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2; if (k.hx && !k.ell) out.push('CUT-X ' + lab(e) + ' by ' + nm(k.hx)); if (k.hy) out.push('CUT-Y ' + lab(e) + ' by ' + nm(k.hy));
+    if (e.tagName === 'BUTTON' && !/hidden|auto|scroll/.test(S(e).overflowX) && e.scrollWidth > e.clientWidth + 2) out.push('SPILL ' + lab(e) + ' +' + (e.scrollWidth - e.clientWidth));
     const card = e.parentElement.closest('.card,.li'); if (card && S(e).position !== 'absolute' && r.right > card.getBoundingClientRect().right + 1 && !k.hx && !(() => { for (let p = e.parentElement; p && p !== card; p = p.parentElement) if (S(p).overflowX !== 'visible') return true; })()) out.push('OUT-OF-CARD ' + lab(e));
     if (x < k.l || x > k.R || y < k.t || y > k.B) continue; const h = document.elementFromPoint(x, y);
     if (h && h !== e && !e.contains(h) && !h.contains(e) && !(h.closest('label') && h.closest('label').contains(e)) && !h.closest('#toasts')) out.push('COVERED ' + lab(e) + ' by ' + lab(h)); }
@@ -58,6 +59,10 @@ async def size(b, w, h):
       { type: 'tool', id: 'tx', name: 'tool_call', args: { q: L }, status: 'ok', result: { url: L } }, { type: 'text', text: L + '\\n\\n| a | b | c |\\n|---|---|---|\\n| ' + L + ' | y | z |\\n\\n```js\\nconst u = "' + L + '";\\n```' }] }); DS.threadView.renderAll();
       for (const n of ['Refactor the authentication middleware and write migration notes for the whole team', L]) { const q = DS.store.newThread(); q.title = n; q.messages.push({ id: 'q' + n.length, role: 'user', content: n, ts: Date.now() }); } DS.store.ws().name = 'my-quite-long-workspace-name-for-the-monorepo'; DS.store.setActive(t.id); DS.shell.renderSide(); DS.shell.renderHeader(); }""", LONG)
     await pg.wait_for_timeout(250); check(f'{tag} chat', not (r := await pg.evaluate(AUDIT, '#col')), r); await shot('chat')
+    acts = await pg.evaluate("[...document.querySelectorAll('.turn.assistant .mactions')].map(b => b.children.length)")
+    check(f'{tag} message row shows at most Copy, Retry and ⋯', acts and max(acts) <= 3, acts)
+    await pg.evaluate("[...document.querySelectorAll('.m-more')].pop().click()"); n = await pg.locator('.sheet-wrap .menu button').count(); check(f'{tag} other actions reachable in the ⋯ sheet', n >= 3, n)
+    check(f'{tag} message sheet', not (r := await pg.evaluate(AUDIT, '.sheet-wrap')), r); await pg.evaluate("document.querySelectorAll('.sheet-wrap').forEach(x => x.remove())")
     check(f'{tag} rail', not (r := await pg.evaluate(AUDIT, '#rail')), r)
     ids = await pg.evaluate("DS.shell.views().map(v => v.id)"); multi = []
     for rnd in (0, 1):

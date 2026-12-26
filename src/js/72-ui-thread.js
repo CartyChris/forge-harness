@@ -122,7 +122,9 @@ const TV = DS.threadView = {
     const text = m.parts.filter(p => p.type === 'text').map(p => p.text).join('\n\n');
     if (text) add('copy', 'Copy', () => util.copy(text));
     const last = th.messages[th.messages.length - 1] === m; if (last && !DS.agent.isRunning(th)) add('redo', 'Retry', () => this.retry());
-    for (const a of DS.kernel.list('messageAction')) { try { if (a.when && !a.when(m)) continue; add(a.icon && DS.icons[a.icon] ? a.icon : 'sparkle', a.label, () => a.run(m, { thread: th, toast: ui.toast })); } catch (_) {} }
+    /* plugin actions live behind one ⋯ button so the row never wraps */
+    const extra = []; for (const a of DS.kernel.list('messageAction')) { try { if (a.when && !a.when(m)) continue; extra.push({ icon: a.icon && DS.icons[a.icon] ? a.icon : 'sparkle', label: a.label, run: () => a.run(m, { thread: th, toast: ui.toast }) }); } catch (_) {} }
+    if (extra.length) { const b = el('button', { class: 'm-more', title: 'More actions', 'aria-label': 'More actions', 'aria-haspopup': 'dialog' }, DS.icons.more); b.onclick = () => ui.menu(extra, 'Message actions'); bar.appendChild(b); }
     const u = m.meta || {}; const mm = $('.mmeta', foot); mm.textContent = '';
     if (u.provider || u.model || u.route) { const route = u.route || (u.provider === 'sim' ? 'sim' : ''); const chip = el('span', { class: 'mchip', title: 'provider · model · route' + (u.gateway ? ' · gateway ' + u.gateway : '') }); chip.textContent = [u.provider === 'sim' ? 'offline sim' : (u.providerName || u.provider), u.provider === 'sim' ? '' : (u.resolvedModel || u.model), route].filter(Boolean).join(' · '); mm.appendChild(chip); }
     mm.appendChild(document.createTextNode(' ' + [DS.fmtDur((u.endedAt || now()) - (u.startedAt || now())), u.aborted ? 'stopped' : ''].filter(Boolean).join(' · ')));
@@ -143,7 +145,7 @@ const TV = DS.threadView = {
   /* ---------- composer ---------- */
   buildComposer() {
     const c = $('#composer', this.root);
-    c.innerHTML = '<div class="cmp"><div class="ac" id="ac"></div><div class="cmp-box"><div class="ctxbar" id="ctxbar"></div><textarea id="cmp-ta" rows="1" placeholder="Ask Forge…  ( / commands · @ files )" enterkeyhint="send" autocapitalize="sentences"></textarea><div class="cmp-bar"><button class="cmp-btn" id="cmp-plus" aria-label="Add">' + DS.icons.plusChat.replace('M12 9v6M9 12h6', 'M12 9v6M9 12h6') + '</button><span id="pills" class="row wrap" style="gap:6px"></span><span class="sp"></span><button class="cmp-send" id="cmp-send" aria-label="Send" disabled>' + DS.icons.up + '</button></div></div></div>';
+    c.innerHTML = '<div class="cmp"><div class="ac" id="ac"></div><div class="cmp-box"><div class="ctxbar" id="ctxbar"></div><textarea id="cmp-ta" rows="1" placeholder="' + (innerWidth < 480 ? 'Ask Forge…  / or @' : 'Ask Forge…  ( / commands · @ files )') + '" enterkeyhint="send" autocapitalize="sentences"></textarea><div class="cmp-bar"><button class="cmp-btn" id="cmp-plus" aria-label="Add">' + DS.icons.plusChat.replace('M12 9v6M9 12h6', 'M12 9v6M9 12h6') + '</button><span id="pills" class="row wrap" style="gap:6px"></span><span class="sp"></span><button class="cmp-send" id="cmp-send" aria-label="Send" disabled>' + DS.icons.up + '</button></div></div></div>';
     this.ta = $('#cmp-ta', c); this.sendBtn = $('#cmp-send', c); this.acEl = $('#ac', c);
     const grow = () => { this.ta.style.height = 'auto'; this.ta.style.height = Math.min(200, this.ta.scrollHeight) + 'px'; this.syncSend(); this.autocomplete(); };
     this.ta.addEventListener('input', grow);

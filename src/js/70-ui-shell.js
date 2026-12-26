@@ -15,6 +15,8 @@ const UI = DS.shell = {
     DS.bus.on('mcp:change', () => this.renderStatus()); DS.bus.on('theme:set', () => this.applyTheme());
     setInterval(() => { this.renderStatus(); this.renderRail(); }, 2000);
     this.applyTheme(); this.bindKeys();
+    /* views size themselves by the space they get (sidebar open or not), not by the window */
+    if (window.ResizeObserver) new ResizeObserver(e => { const w = e[0].contentRect.width; $('#views').dataset.w = w < 700 ? 'sm' : 'lg'; }).observe($('#views'));
     window.visualViewport && visualViewport.addEventListener('resize', () => { const kb = Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop); document.documentElement.style.setProperty('--kb', kb > 80 ? kb + 'px' : '0px'); });
     this.show('thread');
   },
