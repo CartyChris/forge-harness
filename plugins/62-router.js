@@ -17,17 +17,45 @@ DS.plugin({
     function catalog() { try { return (M() && M().catalog()) || []; } catch (_) { return []; } }
     /* default chain: providers you have a key for first (they actually work), then keyless/key-optional direct routes,
        then keyless gateway routes only when a gateway is configured. Max 8. */
-    const PREF = ['deepseek', 'groq', 'gemini', 'cerebras', 'openrouter', 'mistral', 'github', 'zai', 'nous', 'sambanova', 'huggingface', 'kilo', 'llm7', 'blockrun', 'ovh', 'pollinations'];
+    const PREF = ['deepseek', 'groq', 'gemini', 'cerebras', 'openrouter', 'mistral', 'github', 'zai', 'nous', 'sambanova', 'huggingface', 'kilo', 'blockrun', 'ovh', 'llm7', 'pollinations'];
+    /* ---------- health: how often and how fast each provider|model really answered here ----------
+       ok = EWMA of success, ttft = EWMA of time to first token. Old samples fade (half-life 30 min), so a bad entry recovers. */
+    const NEUTRAL = 0.7, HALF_LIFE = 30 * 60e3; let health = ctx.data.get('health', {}) || {};
+    const fade = h => Math.pow(0.5, Math.max(0, now() - h.ts) / HALF_LIFE);
+    const okNow = k => { const h = health[k]; return h ? NEUTRAL + (h.ok - NEUTRAL) * fade(h) : NEUTRAL; };
+    function noteHealth(k, ok, ms) { /* ok: true | false | null (null = only a latency sample) */
+      const h = health[k]; const x = { ok: okNow(k), ttft: h ? h.ttft : 0, n: ((h && h.n) || 0) + 1, ts: now() };
+      if (ok != null) x.ok = x.ok * 0.7 + (ok ? 1 : 0) * 0.3;
+      if (ms > 0) x.ttft = Math.round(x.ttft ? x.ttft * 0.7 + ms * 0.3 : ms);
+      health[k] = x; const ks = Object.keys(health); if (ks.length > 80) ks.sort((a, b) => health[a].ts - health[b].ts).slice(0, ks.length - 80).forEach(z => delete health[z]);
+      ctx.data.set('health', health);
+    }
+    /* places to move down (+) or up (-) from the default position; 0 for unknown entries */
+    function shift(k) {
+      const h = health[k]; if (!h) return 0;
+      return Math.max(0, NEUTRAL - okNow(k)) * 20 + (h.ttft ? Math.max(-1.5, Math.min(4, (h.ttft - 2000) / 1333)) * fade(h) : 0);
+    }
+    const byHealth = list => list.map((c, i) => ({ c, v: c.provider === 'claude_artifact' ? -1e9 : i + shift(keyOf(c)), i })).sort((a, b) => a.v - b.v || a.i - b.i).map(x => x.c);
+    const FREE_ID = /(:free|\/free|-free)$/i;
+    /* one model per provider: keep the catalog order, but prefer one that worked here and avoid one that failed */
+    function bestModels(list, freeOnly) {
+      const by = new Map(); list.forEach(x => { if (!by.has(x.provider)) by.set(x.provider, []); by.get(x.provider).push(x); });
+      return [...by.entries()].map(([pid, L]) => {
+        if (freeOnly(pid)) { const f = L.filter(x => FREE_ID.test(x.id)); if (f.length) L = f; }
+        const g = x => { const k = pid + '|' + x.id; return !health[k] ? 1 : okNow(k) > NEUTRAL ? 0 : okNow(k) < 0.55 ? 2 : 1; };
+        return L.map((x, i) => ({ x, i, g: g(x) })).sort((a, b) => a.g - b.g || a.i - b.i)[0].x;
+      });
+    }
     function defaultChain() {
       const m = M(); const hasKey = id => { try { return !!(m && m.hasKey && m.hasKey(id)); } catch (_) { return false; } };
       let gw = false; try { const g = DS.service('forge.gateway'); gw = !!(g && g.get && g.get()) || /^https?:/.test(location.protocol); } catch (_) {}
       const seen = new Set(), out = []; const add = x => { if (seen.has(x.provider) || x.provider === 'sim' || x.provider === 'auto') return; seen.add(x.provider); out.push({ provider: x.provider, model: x.id, route: x.route || '' }); };
       const cat = catalog(); const pr = id => { const i = PREF.indexOf(id); return i < 0 ? 99 : i; };
       cat.filter(x => x.provider === 'claude_artifact' && x.id === 'claude-default').forEach(add);  /* inside a Claude artifact: the viewer's own Claude first */
-      cat.filter(x => hasKey(x.provider) && (x.free || x.freeTier || x.provider === 'deepseek')).sort((a, b) => pr(a.provider) - pr(b.provider)).forEach(add);
-      cat.filter(x => (x.keyless || x.keyOptional) && x.route === 'direct').sort((a, b) => pr(a.provider) - pr(b.provider)).forEach(add);
+      const keyed = cat.filter(x => hasKey(x.provider) && (x.free || x.freeTier || x.provider === 'deepseek')); bestModels(keyed, () => true).sort((a, b) => pr(a.provider) - pr(b.provider)).forEach(add);
+      bestModels(cat.filter(x => (x.keyless || x.keyOptional) && x.route === 'direct'), () => true).sort((a, b) => pr(a.provider) - pr(b.provider)).forEach(add);
       if (gw) cat.filter(x => x.keyless && x.free && x.route !== 'direct' && x.route !== 'local').sort((a, b) => rank(a.route) - rank(b.route)).forEach(add);
-      return out.slice(0, 10);
+      return byHealth(out).slice(0, 10);
     }
     const custom = () => { const c = ctx.data.get('chain', null); return Array.isArray(c) && c.length ? c : null; };
     const chain = () => custom() || defaultChain();
@@ -98,52 +126,92 @@ DS.plugin({
       const ids = (M() && M().catalog ? M().catalog() : []).filter(x => x.provider === c.provider).map(x => x.id).filter(id => id && id !== c.model);
       return ids.find(id => /:free$/.test(id)) || ids.find(id => /free/i.test(id)) || ids[0] || null;
     }
+    /* can this candidate be tried now? (logs why not) */
+    function ready(c, tried) {
+      const k = keyOf(c), left = coolLeft(k); const p = provObj(c.provider);
+      const no = left ? { key: k, result: 'cooldown', secs: left } : !p || p.id === 'auto' ? { key: k, result: 'missing' } : p.available && !p.available() ? { key: k, result: 'unavailable' } : null;
+      if (no) tried.push(no); return no ? null : p;
+    }
+    /* One candidate. Resolves {ok, r, c, buf} | {alt} (try this next) | {lost} | {}; rejects only when the whole request must stop.
+       race: {winner} shared by hedged runs — the first token claims it and nothing from any other run is ever shown. */
+    async function runOne(p, c, opts, buffer, tried, race, me) {
+      const k = keyOf(c); const buf = { content: '', reasoning: '' }; const t0 = now(); let started = false, first = 0;
+      /* optional first-byte timeout (free fallback): a silent endpoint must not stall the whole chain */
+      let timedOut = false, tm = null, ac = null, unlink = null;
+      if (opts.firstByteMs || race) {
+        ac = new AbortController(); const up = opts.signal;
+        if (up) { if (up.aborted) ac.abort(); const f = () => ac.abort(); up.addEventListener('abort', f, { once: true }); unlink = () => up.removeEventListener('abort', f); }
+        if (opts.firstByteMs) tm = setTimeout(() => { timedOut = true; ac.abort(); }, opts.firstByteMs);
+        if (me) me.abort = () => ac.abort();
+      }
+      const claim = () => { if (!race) return true; if (!race.winner) { race.winner = me; race.runs.forEach(x => { if (x !== me) x.abort(); }); } return race.winner === me; };
+      const lost = () => { tried.push({ key: k, result: 'outraced', ms: now() - t0 }); noteHealth(k, null, now() - t0); return { lost: true }; };
+      const onDelta = d => {
+        if (!d) return; if (ac && ac.signal.aborted) return;
+        if (d.content || d.reasoning || d.toolDelta) { if (!claim()) return; if (!started) first = now() - t0; started = true; if (tm) { clearTimeout(tm); tm = null; } }
+        else if (race && race.winner !== me) return;
+        if (buffer) { if (d.content) buf.content += d.content; if (d.reasoning) buf.reasoning += d.reasoning; return; }
+        opts.onDelta && opts.onDelta(d);
+      };
+      try {
+        const r = await p.stream(Object.assign({}, opts, { model: c.model, forceModel: c.model, onDelta }, ac ? { signal: ac.signal } : {}));
+        if (!claim()) return lost();
+        const cc = cools(); if (cc[k]) { delete cc[k]; ctx.data.set('cool', cc); }
+        noteHealth(k, true, first || now() - t0);
+        tried.push({ key: k, result: 'ok', ms: now() - t0 });
+        return { ok: true, r: r || { content: buf.content, reasoning: '', toolCalls: [], usage: null }, c, buf };
+      } catch (e0) {
+        let e = e0;
+        if (race && race.winner && race.winner !== me) return lost();
+        if (timedOut && !started) e = new Error('timed out: no reply within ' + Math.round(opts.firstByteMs / 1000) + 's');
+        else if (e && e.name === 'AbortError') throw e;
+        const info = classify(e); noteHealth(k, false);
+        if (started && !buffer) { /* text already reached the user: never retry (no duplicate output) */
+          tried.push({ key: k, result: 'failed-mid-stream', status: info.status, error: info.msg });
+          if (info.retry) setCool(k, info); e.routerTried = tried; throw e;
+        }
+        if (info.retry) tried.push({ key: k, result: 'cooldown-set', status: info.status, secs: setCool(k, info), error: info.msg });
+        else tried.push({ key: k, result: 'error', status: info.status, error: info.msg });
+        /* self-healing model ids: free lineups change. On "model not found"-style errors, re-read the provider's
+           /models once per session and retry with a live id (preferring :free ones). */
+        if ((info.status === 404 || ((info.status === 400 || info.status === 422) && /model|not (found|exist|available)|unknown|invalid/i.test(info.msg))) && !healed.has(c.provider)) {
+          healed.add(c.provider); setCool(k, { retry: true, status: 404 });
+          const alt = await healModel(c).catch(() => null);
+          if (alt) { tried.push({ key: k, result: 'healed', to: alt }); return { alt: { provider: c.provider, model: alt, healed: true } }; }
+        }
+        return {};
+      } finally { if (tm) clearTimeout(tm); if (unlink) unlink(); }
+    }
     async function attempt(cands, opts, buffer, tried) {
-      for (let ci = 0; ci < cands.length; ci++) { const c = cands[ci];
-        const k = keyOf(c); const left = coolLeft(k);
-        if (left) { tried.push({ key: k, result: 'cooldown', secs: left }); continue; }
-        const p = provObj(c.provider);
-        if (!p || p.id === 'auto') { tried.push({ key: k, result: 'missing' }); continue; }
-        if (p.available && !p.available()) { tried.push({ key: k, result: 'unavailable' }); continue; }
-        let started = false; const buf = { content: '', reasoning: '' }; const t0 = now();
-        /* optional first-byte timeout (free fallback): a silent endpoint must not stall the whole chain */
-        let timedOut = false, tm = null, ac = null, unlink = null;
-        if (opts.firstByteMs) {
-          ac = new AbortController(); const up = opts.signal;
-          if (up) { if (up.aborted) ac.abort(); const f = () => ac.abort(); up.addEventListener('abort', f, { once: true }); unlink = () => up.removeEventListener('abort', f); }
-          tm = setTimeout(() => { timedOut = true; ac.abort(); }, opts.firstByteMs);
+      const q = cands.slice();
+      while (q.length) {
+        const c = q.shift(); const p = ready(c, tried); if (!p) continue;
+        const o = await runOne(p, c, opts, buffer, tried); if (o.ok) return o; if (o.alt) q.unshift(o.alt);
+      }
+      return null;
+    }
+    /* Hedged start (free fallback only): when the current candidate stays silent for hedgeMs, start the next one beside it.
+       First token wins; at most two run at once. The built-in Claude provider is never raced. */
+    async function attemptHedged(cands, opts, tried, hedgeMs) {
+      const q = cands.slice(); const race = { winner: null, runs: new Set() }; let lastStart = 0;
+      const launch = () => {
+        while (q.length) {
+          const c = q.shift(); const p = ready(c, tried); if (!p) continue;
+          const me = { c, abort() {} }; race.runs.add(me); lastStart = now();
+          me.done = runOne(p, c, opts, false, tried, race, me).then(o => ({ me, o }), err => ({ me, err })); return true;
         }
-        const onDelta = d => {
-          if (!d) return; if (d.content || d.reasoning || d.toolDelta) { started = true; if (tm) { clearTimeout(tm); tm = null; } }
-          if (buffer) { if (d.content) buf.content += d.content; if (d.reasoning) buf.reasoning += d.reasoning; return; }
-          opts.onDelta && opts.onDelta(d);
-        };
-        try {
-          const r = await p.stream(Object.assign({}, opts, { model: c.model, forceModel: c.model, onDelta }, ac ? { signal: ac.signal } : {}));
-          if (tm) clearTimeout(tm); if (unlink) unlink();
-          const cc = cools(); if (cc[k]) { delete cc[k]; ctx.data.set('cool', cc); }
-          tried.push({ key: k, result: 'ok', ms: now() - t0 });
-          return { r: r || { content: buf.content, reasoning: '', toolCalls: [], usage: null }, c, buf };
-        } catch (e0) {
-          if (tm) clearTimeout(tm); if (unlink) unlink();
-          let e = e0;
-          if (timedOut && !started) e = new Error('timed out: no reply within ' + Math.round(opts.firstByteMs / 1000) + 's');
-          else if (e && e.name === 'AbortError') throw e;
-          const info = classify(e);
-          if (started && !buffer) { /* text already reached the user: never retry (no duplicate output) */
-            tried.push({ key: k, result: 'failed-mid-stream', status: info.status, error: info.msg });
-            if (info.retry) setCool(k, info); e.routerTried = tried; throw e;
-          }
-          if (info.retry) tried.push({ key: k, result: 'cooldown-set', status: info.status, secs: setCool(k, info), error: info.msg });
-          else tried.push({ key: k, result: 'error', status: info.status, error: info.msg });
-          /* self-healing model ids: free lineups change. On "model not found"-style errors, re-read the provider's
-             /models once per session and retry with a live id (preferring :free ones). */
-          if ((info.status === 404 || ((info.status === 400 || info.status === 422) && /model|not (found|exist|available)|unknown|invalid/i.test(info.msg))) && !healed.has(c.provider)) {
-            healed.add(c.provider); setCool(k, { retry: true, status: 404 });
-            const alt = await healModel(c).catch(() => null);
-            if (alt) { tried.push({ key: k, result: 'healed', to: alt }); cands = cands.slice(); const i = cands.indexOf(c); cands.splice(i + 1, 0, { provider: c.provider, model: alt, healed: true }); }
-          }
-        }
+        return false;
+      };
+      while (race.runs.size || launch()) {
+        const waits = [...race.runs].map(r => r.done); let tm = null;
+        if (race.runs.size < 2 && !race.winner && q.length && ![...race.runs].some(r => r.c.provider === 'claude_artifact')) waits.push(new Promise(ok => { tm = setTimeout(() => ok(null), Math.max(0, lastStart + hedgeMs - now())); }));
+        const d = await Promise.race(waits); if (tm) clearTimeout(tm);
+        if (!d) { if (!race.winner) launch(); continue; }
+        race.runs.delete(d.me);
+        if (d.err) { race.runs.forEach(r => r.abort()); throw d.err; }
+        if (d.o.ok) return d.o;
+        if (d.o.alt) q.unshift(d.o.alt);
+        if (race.runs.size && !race.winner) lastStart = 0; /* one of two failed: replace it now */
       }
       return null;
     }
@@ -208,7 +276,7 @@ DS.plugin({
        fails before any text arrives (network/CORS, 401/402/403/404/408/429, 5xx, silent for 25 s) — it first tries the
        free chain (your keyed free tiers, then keyless endpoints), and only then the Sim. Every hop is reported; nothing
        is silently swapped: the reply is tagged with who answered and a toast says why. */
-    const ffOn = () => S().freeFallback !== false;
+    const ffOn = () => S().freeFallback !== false; const hedgeOn = () => S().freeHedge !== false;
     const FB_STATUS = new Set([401, 402, 403, 404, 408, 409, 425, 429]);
     const worthy = e => { const i = classify(e); return i.net || i.retry || FB_STATUS.has(i.status) || /timed out|unavailable|no key|api key|no candidate answered/i.test(i.msg); };
     const shown = new Set(); let offeredThisSession = false;
@@ -255,7 +323,8 @@ DS.plugin({
         const base = chain().filter(c => !primary || c.provider !== primary.id);
         const st = sticky[tid]; if (st && st.until > now()) { const i = base.findIndex(c => keyOf(c) === st.key); if (i > 0) base.unshift(base.splice(i, 1)[0]); }
         if (base.length) {
-          const a = await attempt(base, Object.assign({}, o2, { firstByteMs: +S().freeFallbackFirstByteMs || 25000 }), false, tried).catch(e => { if (e && e.name === 'AbortError') throw e; if (started) throw e; return null; });
+          const fo = Object.assign({}, o2, { firstByteMs: +S().freeFallbackFirstByteMs || 25000 });
+          const a = await (hedgeOn() ? attemptHedged(base, fo, tried, +S().freeHedgeMs || 3500) : attempt(base, fo, false, tried)).catch(e => { if (e && e.name === 'AbortError') throw e; if (started) throw e; return null; });
           if (a) {
             const used = keyOf(a.c); sticky[tid] = { key: used, until: now() + STICKY_MS };
             record({ thread: tid, ts: now(), tried, used, mode: 'free-fallback', why });
@@ -297,7 +366,7 @@ DS.plugin({
     function explain() {
       return {
         active: active(), stickyMinutes: 10,
-        chain: chain().map((c, i) => ({ n: i + 1, key: keyOf(c), route: c.route || '', state: coolLeft(keyOf(c)) ? 'cooldown ' + coolLeft(keyOf(c)) + 's' : (provObj(c.provider) && (!provObj(c.provider).available || provObj(c.provider).available()) ? 'ready' : 'unavailable') })),
+        chain: chain().map((c, i) => ({ n: i + 1, key: keyOf(c), route: c.route || '', seen: health[keyOf(c)] ? Math.round(okNow(keyOf(c)) * 100) + '% ok' + (health[keyOf(c)].ttft ? ', first token ' + (health[keyOf(c)].ttft / 1000).toFixed(1) + ' s' : '') : '', state: coolLeft(keyOf(c)) ? 'cooldown ' + coolLeft(keyOf(c)) + 's' : (provObj(c.provider) && (!provObj(c.provider).available || provObj(c.provider).available()) ? 'ready' : 'unavailable') })),
         cooldowns: Object.entries(cools()).filter(([, v]) => v.until > now()).map(([k, v]) => ({ key: k, secs: Math.ceil((v.until - now()) / 1000), why: v.why })),
         sticky: Object.entries(sticky).filter(([, v]) => v.until > now()).map(([t, v]) => ({ thread: t, key: v.key, mins: Math.ceil((v.until - now()) / 60e3) })),
         cache: { on: cacheOn(), hits: hits(), entries: Object.keys(cacheAll()).length },
@@ -314,7 +383,10 @@ DS.plugin({
       if (x.last) s += '\n\n**Last route:** ' + (x.last.used ? '`' + x.last.used + '`' : 'failed') + ' via ' + x.last.mode + (x.last.escalated ? ' (escalated: ' + x.last.escalated + ')' : '') + ' — tried ' + x.last.tried.map(t => t.key + ':' + t.result).join(', ');
       return s + '\n\nOn HTTP 429/5xx/network errors a candidate cools down (Retry-After if given, else 30s→10min) and the next one is tried; it never retries once text has streamed.';
     }
-    ctx.provide('forge.router', { freeFallback: { on: ffOn, set: v => { S().freeFallback = !!v; try { DS.store.save(); } catch (_) {} refresh(); }, offer: openBest }, last: () => last, history: () => history.slice(), chain, setChain, resetChain: () => { ctx.data.del('chain'); refresh(); }, cooldowns: () => explain().cooldowns, clearCooldowns: () => clearCool(), use, active, explain, classify, sticky: () => Object.assign({}, sticky),
+    ctx.provide('forge.router', { freeFallback: { on: ffOn, set: v => { S().freeFallback = !!v; try { DS.store.save(); } catch (_) {} refresh(); }, offer: openBest }, last: () => last, history: () => history.slice(), chain, setChain, resetChain: () => { ctx.data.del('chain'); refresh(); }, cooldowns: () => explain().cooldowns, clearCooldowns: () => clearCool(),
+      health: () => Object.fromEntries(Object.keys(health).map(k => [k, { ok: okNow(k), ttft: health[k].ttft, n: health[k].n, ts: health[k].ts, shift: shift(k) }])),
+      noteHealth: (provider, model, ok, ms) => { const k = provider + '|' + model; noteHealth(k, ok, ms); if (ok) clearCool(k); else refresh(); }, resetHealth: () => { health = {}; ctx.data.set('health', health); refresh(); },
+      use, active, explain, classify, sticky: () => Object.assign({}, sticky),
       cache: { on: cacheOn, set: v => { ctx.data.set('cacheOn', !!v); refresh(); }, hits, clear: () => { ctx.data.set('cache', {}); ctx.data.set('hits', 0); refresh(); } },
       cascade: { on: cascadeOn, set: v => { ctx.data.set('cascadeOn', !!v); refresh(); }, strong: strongCand, setStrong: k => { ctx.data.set('strong', k || ''); refresh(); } } });
 
@@ -329,10 +401,10 @@ DS.plugin({
       const x = explain(); const ch = chain();
       const inChain = new Set(ch.map(keyOf));
       const opts = catalog().filter(c => c.provider !== 'sim' && !inChain.has(keyOf({ provider: c.provider, model: c.id }))).slice(0, 300);
-      el.innerHTML = '<div class="field"><label>Free fallback</label><div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm ' + (ffOn() ? 'pri' : '') + '" data-ff="1">' + (ffOn() ? 'On' : 'Off') + '</button><span class="xs muted">When your model has no key or fails before replying, try the free chain below first; the offline Sim is the last resort.</span></div></div>' +
+      el.innerHTML = '<div class="field"><label>Free fallback</label><div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm ' + (ffOn() ? 'pri' : '') + '" data-ff="1">' + (ffOn() ? 'On' : 'Off') + '</button><span class="xs muted">When your model has no key or fails before replying, try the free chain below first; the offline Sim is the last resort.</span></div><label class="rt-sw"><input type="checkbox" data-t="hedge"' + (hedgeOn() ? ' checked' : '') + '> Start a second free model if the first is silent for 3.5 s</label><div class="hint">The first to answer wins and the other is cancelled. Both providers receive your message. The default chain puts models that answer reliably and fast here first.</div></div>' +
         '<div class="field"><label>Provider</label><div class="row" style="gap:8px;flex-wrap:wrap"><span class="chip ' + (x.active ? 'acc' : '') + '">' + (x.active ? 'Auto active' : 'Auto off') + '</span><button class="btn sm ' + (x.active ? '' : 'pri') + '" data-a="use">' + (x.active ? 'Turn off' : 'Use Auto') + '</button></div><div class="hint">Auto tries the chain top→down. Failures with HTTP 429/5xx or network errors cool down (Retry-After, else 30s doubling to 10 min). The last good route is reused per thread for 10 min. Text is never re-sent once it began streaming.</div></div>' +
         '<div class="sec-t">Chain ' + (x.customChain ? '(custom)' : '(free/keyless defaults)') + '</div><div class="rt-chain">' +
-        (ch.length ? ch.map((c, i) => '<div class="rt-li"><span class="muted xs">' + (i + 1) + '</span><span class="nm" title="' + esc(keyOf(c)) + '">' + esc(keyOf(c)) + '</span>' + chip(x.chain[i].state) + '<button class="icon-btn" data-up="' + i + '" aria-label="Move up">↑</button><button class="icon-btn" data-dn="' + i + '" aria-label="Move down">↓</button><button class="icon-btn" data-rm="' + i + '" aria-label="Remove">' + DS.icon('x') + '</button></div>').join('') : '<div class="muted sm">Empty — add a candidate below.</div>') +
+        (ch.length ? ch.map((c, i) => '<div class="rt-li"><span class="muted xs">' + (i + 1) + '</span><span class="nm" title="' + esc(keyOf(c) + (x.chain[i].seen ? ' — ' + x.chain[i].seen : '')) + '">' + esc(keyOf(c)) + '</span>' + chip(x.chain[i].state) + '<button class="icon-btn" data-up="' + i + '" aria-label="Move up">↑</button><button class="icon-btn" data-dn="' + i + '" aria-label="Move down">↓</button><button class="icon-btn" data-rm="' + i + '" aria-label="Remove">' + DS.icon('x') + '</button></div>').join('') : '<div class="muted sm">Empty — add a candidate below.</div>') +
         '</div><div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><select class="sel" data-add style="flex:1;min-width:0">' + opts.map(c => '<option value="' + esc(c.provider + '|' + c.id) + '">' + esc(c.provider + ' · ' + c.label + (c.free ? ' · free' : '') + (c.route ? ' · ' + c.route : '')) + '</option>').join('') + '</select><button class="btn sm" data-a="add">Add</button><button class="btn sm" data-a="local">+ Local</button><button class="btn sm" data-a="reset">Reset</button></div>' +
         '<div class="sec-t">Cooldowns</div>' + (x.cooldowns.length ? x.cooldowns.map(c => '<div class="rt-li"><span class="nm">' + esc(c.key) + '</span><span class="chip warn">' + c.secs + 's</span><span class="muted xs">' + esc(c.why) + '</span></div>').join('') : '<div class="muted sm">None.</div>') + '<div class="row" style="margin-top:6px"><button class="btn sm" data-a="clear">Clear cooldowns</button></div>' +
         '<div class="sec-t">Exact cache</div><label class="rt-sw"><input type="checkbox" data-t="cache"' + (x.cache.on ? ' checked' : '') + '> Reuse identical requests for 1 h (text replies only)</label><div class="row" style="gap:8px;align-items:center"><span class="muted sm">' + x.cache.hits + ' hits · ' + x.cache.entries + '/50 entries</span><button class="btn sm" data-a="cclear">Clear</button></div>' +
@@ -354,7 +426,8 @@ DS.plugin({
       };
       el.onchange = ev => {
         const t = ev.target;
-        if (t.dataset.t === 'cache') { ctx.data.set('cacheOn', t.checked); refresh(); }
+        if (t.dataset.t === 'hedge') { S().freeHedge = t.checked; try { DS.store.save(); } catch (_) {} refresh(); }
+        else if (t.dataset.t === 'cache') { ctx.data.set('cacheOn', t.checked); refresh(); }
         else if (t.dataset.t === 'cascade') { ctx.data.set('cascadeOn', t.checked); refresh(); }
         else if (t.dataset.strong != null) { ctx.data.set('strong', t.value); refresh(); }
       };

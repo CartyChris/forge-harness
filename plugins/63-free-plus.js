@@ -4,8 +4,8 @@
    browser tries the endpoint itself and falls back to the gateway chain on a network/CORS failure. */
 const FX_LIST = [
   { id: 'kilo', name: 'Kilo Gateway (free, no key)', base: 'https://ai-gateway.kilo.ai/api/v1', signup: 'https://kilo.ai/gateway', keyless: true, keyOptional: true, freeTier: true, tools: 'native',
-    models: ['z-ai/glm-5:free', 'minimax/minimax-m2.1:free'], ph: 'Kilo key (optional — free models need none)',
-    limits: 'Free (:free) models work without a key: ~200 requests/hour per IP (kilo.ai/docs/gateway/authentication, read 2026-11-17).', note: 'Model ids from the Kilo docs examples; Discover lists the current :free set. Browser CORS untested.' },
+    models: ['nvidia/nemotron-3.5-lightning:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'prime-intellect/intellect-4:free', 'recursive/flint-v1.1:free', 'kilo-auto/free', 'z-ai/glm-5:free', 'minimax/minimax-m2.1:free'], ph: 'Kilo key (optional — free models need none)',
+    limits: 'Free (:free) models work without a key: ~200 requests/hour per IP (kilo.ai/docs/gateway/authentication, read 2026-11-17).', note: 'Base URL and keyless access: kilo.ai/docs/gateway/authentication. First five ids: free-llm.com/api/kilo-gateway (Dec 2026), both read 2026-12-26; the last two are the docs examples. The free list rotates — Discover shows the current one. Browser CORS untested.' },
   { id: 'blockrun', name: 'BlockRun (free, no key)', base: 'https://blockrun.ai/api/v1', signup: 'https://blockrun.ai', keyless: true, freeTier: true, tools: 'native',
     models: ['nvidia/gpt-oss-120b', 'nvidia/deepseek-v4-flash', 'nvidia/mistral-nemotron', 'nvidia/nemotron-nano-9b-v2'], ph: '',
     limits: 'No key; per-IP rate limit (HTTP 429). First call after idle may return FREE_MODEL_FAILED — retried by the fallback.', note: 'From blockrun.ai/signal (Aug 2026); free lineup may change — Discover reads /models. CORS untested.' },
@@ -13,8 +13,8 @@ const FX_LIST = [
     models: ['gpt-oss-120b', 'Meta-Llama-3_3-70B-Instruct', 'Mistral-Small-3.2-24B-Instruct-2506', 'gpt-oss-20b'], ph: 'OVH token (optional — raises 2 → 400 RPM)',
     limits: 'Anonymous: 2 requests/minute per IP per model (beta). A free token raises it.', note: 'From third-party directories (free-llm.com); anonymous access unconfirmed on OVH docs. CORS untested.' },
   { id: 'llm7', name: 'LLM7.io', base: 'https://api.llm7.io/v1', signup: 'https://dash.llm7.io', keyOptional: true, freeTier: true, tools: 'prompt',
-    models: ['gpt-oss:20b', 'deepseek-v4-pro', 'glm-5.2', 'mistral-Nemo-Instruct-2407', 'codestral-latest', 'gemma4:31b'], ph: 'free token (optional)',
-    limits: 'Works without a key at a lower rate (reported ~30 RPM anon); free token raises it. Sources conflict — try keyless first.', note: 'Model ids from a third-party listing — Discover to confirm. CORS unverified.' },
+    models: ['gpt-oss:20b', 'GLM-5.3-Flash', 'DeepSeek-V4-Flash-0731', 'mistral-Nemo-Instruct-2407', 'codestral-latest', 'nemotron-3-nano:30b'], ph: 'free token (optional)',
+    limits: 'Reported paid-only since 19 Nov 2026 (prepaid balance, token required); keyless calls may still be refused or limited.', note: 'free-llm.com/provider/llm7-io, read 2026-12-26 — tried near the end of the free chain. CORS unverified.' },
   { id: 'zai', name: 'Z.ai GLM Flash', base: 'https://api.z.ai/api/paas/v4', signup: 'https://z.ai', freeTier: true, tools: 'native',
     models: ['glm-4.7-flash', 'glm-4.5-flash'], ph: 'Z.ai API key', limits: 'Free flash models, reported ~1 rps / ~1000 req/day. glm-4.5-flash retirement announced.', note: 'Free key: z.ai profile → API Keys. Unverified on the primary docs page.' },
   { id: 'vercel-ai', name: 'Vercel AI Gateway', base: 'https://ai-gateway.vercel.sh/v1', signup: 'https://vercel.com/docs/ai-gateway', freeTier: true, tools: 'native',
@@ -87,6 +87,31 @@ DS.plugin({
         return { ok: false, text: m.slice(0, 260) };
       }
     }
+    /* ---------- status check: one real, tiny request per provider, only when the user asks ---------- */
+    const CHECK_MS = 8000;
+    const LABEL = { ok: 'Working', rate: 'Rate-limited', key: 'Needs a key', credit: 'Needs credit', blocked: 'Blocked by the browser or network', gone: 'Model gone', slow: 'No reply in 8 s', empty: 'Empty reply', err: 'Error' };
+    function verdict(e) {
+      const st = e && e.status, m = String((e && e.message) || e);
+      if (e && e.emptyReply) return 'empty'; if (st === 429) return 'rate'; if (st === 401 || st === 403) return 'key'; if (st === 402) return 'credit';
+      if (st === 404 || st === 410 || ((st === 400 || st === 422) && /model/i.test((e && e.body) || ''))) return 'gone';
+      if (!st && /no api key/i.test(m)) return 'key'; if (!st && ((e && e.kind === 'network') || /network|cors|failed to fetch|load failed/i.test(m))) return 'blocked'; return 'err';
+    }
+    const checkable = () => { const c = core || ctx.service('forge.providers.core'); return entries().filter(e => c && c.has(e.pid) && !e.off && e.group !== 'local' && e.route !== 'origin' && (e.keyless || e.keyOptional || e.hasKey)); };
+    async function checkOne(e) {
+      const c = core || ctx.service('forge.providers.core'), R = ctx.service('forge.router');
+      const inChain = R && R.chain().find(x => x.provider === e.pid); const model = (inChain && inChain.model) || e.model;
+      const ac = new AbortController(); let late = false, first = 0; const t0 = performance.now(); let tm; let out;
+      const limit = new Promise((_, no) => { tm = setTimeout(() => { late = true; ac.abort(); no(new Error('timeout')); }, CHECK_MS); });
+      try {
+        const r = await Promise.race([limit, c.streamFor(e.pid, { quiet: true, forceModel: model || undefined, signal: ac.signal, tools: [], messages: [{ role: 'system', content: 'Reply with the single word: pong' }, { role: 'user', content: 'ping' }], onDelta: d => { if (!first && d && (d.content || d.reasoning)) first = performance.now() - t0; } })]);
+        out = r && (String(r.content || '').trim() || String(r.reasoning || '').trim()) ? { state: 'ok', ms: Math.round(first || performance.now() - t0) } : { state: 'empty' };
+      } catch (err) { out = late ? { state: 'slow' } : { state: verdict(err), info: String((err && err.message) || err).slice(0, 200) }; }
+      clearTimeout(tm); out.pid = e.pid; out.name = e.name; out.model = model;
+      if (R && R.noteHealth && model) R.noteHealth(e.pid, model, out.state === 'ok', out.ms || (out.state === 'slow' ? CHECK_MS : 0));
+      return out;
+    }
+    async function checkAll(onRow) { return Promise.all(checkable().map(e => checkOne(e).then(r => { onRow && onRow(r); return r; }))); }
+
     function useOne(e) {
       const M = ctx.service('forge.models') || core;
       try { if (!M) throw new Error('model service not loaded'); M.select(e.pid, e.model || undefined); ctx.toast('Using ' + e.name + (e.model ? ' / ' + e.model : '') + (e.keyless || e.keyOptional || e.group === 'device' || e.group === 'nokey' || e.hasKey ? '' : ' — paste a key in /model'), 'ok', 3500); return true; }
@@ -102,11 +127,21 @@ DS.plugin({
 .fx-a{display:flex;gap:6px;flex-wrap:wrap}.fx-a .btn{min-height:40px}.fx-a a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .fx-rb{font-size:10px;font-weight:700;letter-spacing:.04em;padding:2px 6px;border-radius:6px;border:1px solid var(--line-2);color:var(--text-2)}
 .fx-direct{color:var(--ok);border-color:var(--ok)}.fx-gateway{color:var(--violet);border-color:var(--violet)}.fx-origin{color:var(--accent);border-color:var(--accent-line)}
-.fx-o{font-family:var(--mono);font-size:11.5px;overflow-wrap:anywhere}.fx-o.ok{color:var(--ok)}.fx-o.err{color:var(--danger)}`; document.head.appendChild(s); return () => s.remove(); });
+.fx-o{font-family:var(--mono);font-size:11.5px;overflow-wrap:anywhere}.fx-o.ok{color:var(--ok)}.fx-o.err{color:var(--danger)}
+.fx-st{border:1px solid var(--line);background:var(--card);border-radius:var(--radius);padding:12px;margin-bottom:14px;min-width:0}.fx-st .btn{min-height:44px}
+.fx-sr{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line);min-width:0}.fx-sr b{flex:1 1 150px;min-width:0;overflow-wrap:anywhere;font-size:13px}.fx-sr .s{font-size:12.5px;font-weight:600;color:var(--text-2)}.fx-sr .s.ok{color:var(--ok)}.fx-sr .s.bad{color:var(--danger)}.fx-sr .fx-l{flex:1 1 100%}`; document.head.appendChild(s); return () => s.remove(); });
 
     if (ctx.rail) ctx.rail({ id: 'freeai', icon: 'gift', label: 'Free AI — providers you can use now', group: 'top', order: 50, run: () => DS.shell.show('freeai'), active: () => DS.shell.current === 'freeai' });
     ctx.view({ id: 'freeai', title: 'Free AI', icon: 'gift', order: 77, mount(el) {
-      el.innerHTML = '<div class="vhead"><h2>Free AI</h2></div><div class="vscroll" style="padding:12px 16px"><div class="xs muted" style="margin-bottom:10px">Every provider Forge knows, grouped by what it takes to start. Route tags are honest: <b>direct</b> = browser calls it (if CORS allows), <b>gateway</b> = needs your proxy. Nothing here bypasses CORS.</div><div data-fx></div></div>';
+      el.innerHTML = '<div class="vhead"><h2>Free AI</h2></div><div class="vscroll" style="padding:12px 16px"><div class="xs muted" style="margin-bottom:10px">Every provider Forge knows, grouped by what it takes to start. Route tags are honest: <b>direct</b> = browser calls it (if CORS allows), <b>gateway</b> = needs your proxy. Nothing here bypasses CORS.</div><section class="fx-st"><div class="fx-gt">Free AI status</div><div class="fx-l" style="margin-bottom:8px">Sends one short test message from this browser to every provider that needs no key or has your saved key. Results reorder the free chain.</div><button class="btn pri" data-chk>Test all now</button><div data-st aria-live="polite" style="margin-top:8px"></div></section><div data-fx></div></div>';
+      const stBox = el.querySelector('[data-st]'), chk = el.querySelector('[data-chk]');
+      const stRow = r => '<b>' + esc(r.name) + '</b><span class="s ' + (r.state === 'ok' ? 'ok' : r.state ? 'bad' : '') + '">' + (r.state ? esc(LABEL[r.state]) + (r.ms ? ' · ' + (r.ms / 1000).toFixed(1) + ' s' : '') : 'Testing…') + '</span><div class="fx-l">' + esc((r.model || '') + (r.state === 'err' && r.info ? ' — ' + r.info : '')) + '</div>';
+      chk.onclick = async () => {
+        chk.disabled = true; chk.textContent = 'Testing…'; const L = checkable();
+        stBox.innerHTML = L.map(e => '<div class="fx-sr" data-sp="' + esc(e.pid) + '">' + stRow({ name: e.name, model: e.model }) + '</div>').join('') || '<div class="fx-l">No provider to test.</div>';
+        const all = await checkAll(r => { const n = [...stBox.children].find(x => x.dataset.sp === r.pid); if (n) { n.dataset.state = r.state; n.innerHTML = stRow(r); } });
+        chk.disabled = false; chk.textContent = 'Test again (' + all.filter(r => r.state === 'ok').length + ' of ' + all.length + ' working)';
+      };
       const host = el.querySelector('[data-fx]');
       const draw = () => {
         const E = entries(); let h = '';
@@ -137,7 +172,7 @@ DS.plugin({
       return () => { try { typeof off === 'function' && off(); } catch (_) {} };
     } });
 
-    ctx.provide('forge.freeai', { entries, test: testOne, use: pid => { const e = entries().find(x => x.pid === pid); return e ? useOne(e) : false; }, open: () => DS.shell.show('freeai') });
+    ctx.provide('forge.freeai', { entries, test: testOne, checkAll, use: pid => { const e = entries().find(x => x.pid === pid); return e ? useOne(e) : false; }, open: () => DS.shell.show('freeai') });
     ctx.command({ name: 'free', desc: 'Open the Free AI directory', run() { DS.shell.show('freeai'); } });
     ctx.intent({ id: 'fx-free', order: 50, match: t => /\b(free (ai|models?|providers?|llms?)|no[- ]key (ai|models?)|which (ai|models?) (are|is) free)\b/i.test(t), script: () => [{ final: () => {
       const E = entries(); const by = g => E.filter(e => e.group === g).map(e => e.name).join(', ') || '—';
