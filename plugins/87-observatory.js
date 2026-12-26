@@ -34,7 +34,7 @@ DS.plugin({
     function newRun(thread, text) {
       const run = { id: 'r' + (++seq), threadId: thread.id, title: safe(thread.title || text || 'run', 60), task: safe(text || '', 300), parentId: thread.parentId || null, role: thread.agentRole || '',
         t0: wall(), t1: null, status: 'running', events: [], spans: [], steps: 0, tools: 0, errors: 0, tokIn: 0, tokOut: 0, files: new Map(), sites: new Map(), searches: [], pages: [], thoughts: [], says: '',
-        eye: null, frames: [], console: [], ctx: null, cur: { label: 'starting…', since: wall(), cat: 'model' }, seen: {}, mindBuf: '', open: new Map(), trans: {}, lastTool: 'agent', lastAct: wall(), rate: new Map(), calls: {}, streak: 0, alerts: {} };
+        eye: null, frames: [], console: [], ctx: null, cur: { label: 'starting…', since: wall(), cat: 'model' }, seen: {}, mindBuf: '', open: new Map(), trans: {}, lastTool: 'agent', lastAct: wall(), rate: new Map(), calls: Object.create(null), streak: 0, alerts: {} };
       threads.set(thread.id, thread); if (threads.size > 60) for (const k of threads.keys()) { if (!cur.has(k) && k !== thread.id) { threads.delete(k); break; } }
       runs.set(run.id, run); cur.set(thread.id, run.id);
       if (runs.size > MAX_RUNS) { const old = [...runs.values()].find(r => r.status !== 'running'); if (old) runs.delete(old.id); }
@@ -92,6 +92,7 @@ DS.plugin({
       countCall(who, out, false);
       const sp = closeSpan(run, 'm' + run.steps, 'ok', { calls }); ev(run, 'model_end', { step: run.steps, ms: sp ? sp.t1 - sp.t0 : 0, calls, out });
     }, { order: 99 });
+    function countSame(run, name, args) { let sig = name; try { sig += JSON.stringify(args || {}); } catch (_) {} const same = run.calls[sig] = (run.calls[sig] || 0) + 1; if (same >= 3) raise(run, 'loop', name + ' was called ' + same + ' times with the same arguments', same); }
     function countCall(who, out, failed) { const u = usage.prov[who] || (usage.prov[who] = { n: 0, out: 0, failed: 0 }); if (failed) u.failed++; else { u.n++; u.out += out; } }
     ctx.on('msg:update', ({ thread, msg }) => {
       const run = runOf(thread); if (!run || !msg || msg.role !== 'assistant') return;
@@ -104,6 +105,7 @@ DS.plugin({
       for (const p of msg.parts || []) if (p.type === 'tool' && (p.status === 'err' || p.status === 'denied') && !(run.seen['p:' + p.id])) {
         run.seen['p:' + p.id] = 1; const key = run.open.get('last:' + p.name);
         if (key && run.open.has(key)) { run.open.delete('last:' + p.name); run.errors++; failed(run); closeSpan(run, key, 'err'); ev(run, 'tool_end', { name: p.name, cat: CAT(p.name), ms: 0, status: 'err', summary: safe(p.summary || (p.result && p.result.error) || p.status, 200) }); if (run.cur.tool === p.name) run.cur = { label: 'thinking · step ' + run.steps, since: wall(), cat: 'model' }; }
+        else if (p.status === 'denied' && /^blocked by hook/.test(p.result && p.result.error || '')) { run.tools++; run.errors++; countSame(run, p.name, p.args); failed(run); ev(run, 'tool_end', { name: p.name, cat: CAT(p.name), ms: 0, status: 'err', summary: safe(p.result.error, 200) }); }   /* stopped by another plugin before our hook ran */
       }
       const fresh = R.d.length + X.d.length; if (fresh) { run.lastAct = wall(); delete run.alerts.idle; const sec = Math.floor(run.lastAct / 1000); run.rate.set(sec, (run.rate.get(sec) || 0) + fresh / 4); if (run.rate.size > 90) run.rate.delete(run.rate.keys().next().value); }
       if (R.d) { feedMind(run, R.d, 'reasoning'); seen.r = R.total; if (run.cur.cat === 'model') run.cur.label = 'reasoning · step ' + run.steps; dirty(); }
@@ -118,7 +120,7 @@ DS.plugin({
       const label = name === 'web_search' || name === 'computer_search' ? 'searching “' + clip(args && args.query, 50) + '”' : /fetch|open|browse/.test(name) && args && args.url ? 'reading ' + host(args.url) : /^fs_|app_create/.test(name) && args ? 'writing ' + clip(args.path || ('/apps/' + (args.name || '')), 48) : name;
       run.cur = { label, since: wall(), cat, tool: name };
       ev(run, 'tool', { name, cat, args: safe(JSON.stringify(args || {}), 400) });
-      let sig = name; try { sig += JSON.stringify(args || {}); } catch (_) {} const same = run.calls[sig] = (run.calls[sig] || 0) + 1; if (same >= 3) raise(run, 'loop', name + ' was called ' + same + ' times with the same arguments', same);
+      countSame(run, name, args);
     }, { order: 99 });
     ctx.hook('afterTool', ({ name, args, result, thread, part }) => {
       const run = runOf(thread); if (!run) return;

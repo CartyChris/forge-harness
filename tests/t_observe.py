@@ -119,7 +119,7 @@ async def main():
               if (n > 3) await new Promise((ok, no) => { window.__go[thread.id] = ok; signal.addEventListener('abort', () => no(Object.assign(new Error('aborted'), { name: 'AbortError' }))); });
               return n > 4 ? { content: 'ok', reasoning: '', toolCalls: [], usage: null } : { content: '', reasoning: '', toolCalls: [{ id: 'k' + n, name: 'fs_read', args: { path: '/nope.txt' }, raw: '{"path":"/nope.txt"}' }], usage: null }; } }); } }); setTimeout(res, 120); })""")
         await pg.evaluate("""(() => { DS.store.settings().provider = 'slow'; const A = DS.store.newThread(), B = DS.store.newThread(); B.parentId = A.id; B.hidden = true; B.agentRole = 'scout'; DS.store.state.activeThread[DS.store.state.activeWorkspace] = A.id; window.__A = A; window.__B = B; window.__pa = DS.agent.run(A, 'alpha'); window.__pb = DS.agent.run(B, 'beta'); DS.shell.show('observe'); document.querySelector('.ob-tabs [data-t="overview"]').click(); })()""")
-        await pg.wait_for_function("window.__go[__A.id] && window.__go[__B.id]", timeout=15000); await pg.wait_for_timeout(500)
+        await pg.wait_for_function("!!(window.__go[__A.id] && window.__go[__B.id])", timeout=15000); await pg.wait_for_timeout(500)
         mc = await pg.evaluate("""(() => { const c = [...document.querySelectorAll('.ob-mc button')], b = document.querySelector('.ob-body').getBoundingClientRect(); return { n: c.length, text: c.map(x => x.innerText).join(' # '), spark: c.every(x => x.querySelector('svg rect')), first: c[0] && c[0].getBoundingClientRect().top < b.top + 60, i: document.querySelectorAll('.ob-mc .th i').length, al: [...document.querySelectorAll('.ob-al')].map(x => x.innerText), over: document.documentElement.scrollWidth - innerWidth }; })()""")
         if SHOT: await pg.screenshot(path=os.path.join(SHOT, 'obs-mission.png'))
         check('mission control: one card per agent at the top (role, thought, tok/s sparkline)', mc['n'] == 2 and 'scout' in mc['text'] and 'main' in mc['text'] and 'I will look at <i>step</i>' in mc['text'] and 'tok/s' in mc['text'] and mc['spark'] and mc['first'] and mc['i'] == 0 and mc['over'] <= 0, mc)
@@ -133,7 +133,8 @@ async def main():
         await pg.click('.ob-al [data-nudge]'); await pg.evaluate("window.__go[__A.id]()"); await pg.wait_for_timeout(500)
         note = await pg.evaluate("window.__seen.filter(s => /Note from the user/.test(s[2])).map(s => [s[0] === __A.id, s[1]])")
         check('Nudge reaches that agent as a user note at its next step', note == [[True, 5]], note)
-        stop = await pg.evaluate("(() => { const b = document.querySelector('.ob-al [data-stop]'); b.dispatchEvent(new MouseEvent('click', { bubbles: true })); return true; })()"); await pg.wait_for_timeout(500)
+        await pg.evaluate("window.__go[__A.id]()"); await pg.wait_for_function("!DS.agent.isRunning(__A)", timeout=8000); await pg.wait_for_timeout(300)
+        await pg.evaluate("(() => { const b = document.querySelector('.ob-al [data-stop]'); b.dispatchEvent(new MouseEvent('click', { bubbles: true })); return true; })()"); await pg.wait_for_timeout(500)
         st = await pg.evaluate("({ run: DS.agent.isRunning(__B), s: DS.service('forge.observe').runs().find(r => r.threadId === __B.id).status, left: document.querySelectorAll('.ob-al').length, mc: document.querySelectorAll('.ob-mc button').length })")
         check('Stop ends the run; alerts and mission control clear', st == {'run': False, 's': 'stopped', 'left': 0, 'mc': 0}, st)
         us = await pg.evaluate("(() => { const u = DS.service('forge.observe').usage(), p = document.querySelector('[data-p=use]'); return { slow: u.prov.slow, claude: u.claude, text: p.innerText, b: p.querySelectorAll('b').length }; })()")
