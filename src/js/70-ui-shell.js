@@ -15,6 +15,8 @@ const UI = DS.shell = {
     DS.bus.on('mcp:change', () => this.renderStatus()); DS.bus.on('theme:set', () => this.applyTheme());
     setInterval(() => { this.renderStatus(); this.renderRail(); }, 2000);
     this.applyTheme(); this.bindKeys();
+    /* views size themselves by the space they get (sidebar open or not), not by the window */
+    if (window.ResizeObserver) new ResizeObserver(e => { const w = e[0].contentRect.width; $('#views').dataset.w = w < 700 ? 'sm' : 'lg'; }).observe($('#views'));
     window.visualViewport && visualViewport.addEventListener('resize', () => { const kb = Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop); document.documentElement.style.setProperty('--kb', kb > 80 ? kb + 'px' : '0px'); });
     this.show('thread');
   },
@@ -26,13 +28,15 @@ const UI = DS.shell = {
     for (const [k, v] of Object.entries(t.vars || {})) { root.style.setProperty(k, v); this.themeVars.push(k); }
     root.style.setProperty('--fs', s.fontScale || 1); const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = (t.vars && t.vars['--bg']) || '#0a0c10';
   },
+  /* what answers right now when no live provider is set: same words in header, status bar and welcome */
+  engine() { return DS.providers.pick().id === 'free-fallback' ? 'free fallback' : 'offline sim'; },
   /* ---------- header ---------- */
   buildHeader() { this.renderHeader(); },
   renderHeader() {
     const h = $('#hdr'); const s = Store.settings(); const th = Store.activeThread(); const tier = Guard.tier(th); const run = DS.agent.isRunning(th); const mode = (th && th.mode) || s.mode;
     const bridge = DS.bridge.status === 'online';
     h.innerHTML = '<button class="icon-btn menu-btn" data-a="side" aria-label="Toggle sidebar" aria-controls="side">' + DS.icons.sidebar + '</button>' +
-      '<div class="grow"><div class="title">' + esc(this.current === 'thread' ? (th ? th.title : 'Forge') : ((this.views().find(v => v.id === this.current) || {}).title || 'Forge')) + '</div><div class="hsub">' + esc(Store.ws().name) + (DS.providers.isLive() ? ' · ' + esc(DS.agent.model('executor')) : ' · offline sim') + (run ? ' · <span style="color:var(--accent)">working…</span>' : '') + '</div></div>' +
+      '<div class="grow"><div class="title">' + esc(this.current === 'thread' ? (th ? th.title : 'Forge') : ((this.views().find(v => v.id === this.current) || {}).title || 'Forge')) + '</div><div class="hsub">' + esc(Store.ws().name) + (DS.providers.isLive() ? ' · ' + esc(DS.agent.model('executor')) : ' · ' + this.engine()) + (run ? ' · <span style="color:var(--accent)">working…</span>' : '') + '</div></div>' +
       '<button class="hchip" data-a="mode" title="Agent mode"><span class="muted">mode</span><b>' + esc(mode) + '</b></button>' +
       '<button class="hchip" data-a="bridge" title="Local bridge"><span class="dot' + (bridge ? ' ok' : '') + '"></span></button>' +
       '<button class="hchip" data-a="tier" title="Permission tier"><b style="color:var(--' + ({ ok: 'ok', acc: 'accent', warn: 'warn', err: 'danger' }[tier.tone]) + ')">' + esc(tier.label) + '</b></button>';
@@ -84,18 +88,18 @@ const UI = DS.shell = {
   renderRail() {
     const r = $('#rail'); if (!r) return; const g = this.railItems(); const SLOT = 48;
     const cs = getComputedStyle(r); const H = r.clientHeight - parseFloat(cs.paddingTop || 0) - parseFloat(cs.paddingBottom || 0) - (g.forge.length ? 14 : 0) - 8;
-    const must = g.top.slice(0, 2).concat(g.forge); let settings = g.bottom.find(b => /settings/.test(b.id)) || g.bottom[g.bottom.length - 1];
+    let forge = g.forge, spill = []; let must = g.top.slice(0, 2).concat(forge); let settings = g.bottom.find(b => /settings/.test(b.id)) || g.bottom[g.bottom.length - 1];
     let cap = Math.max(4, Math.floor((H + 4) / SLOT)); const tight = must.length + 2 > cap; r.classList.toggle('tight', tight);
-    if (tight) { cap = Math.max(4, Math.floor((H + 10) / 44)); if (must.length + 2 > cap) settings = null; }
+    if (tight) { cap = Math.max(4, Math.floor((H + 10) / 44)); if (must.length + 2 > cap) { const n = Math.max(0, cap - 4); spill = forge.slice(n); forge = forge.slice(0, n); must = g.top.slice(0, 2).concat(forge); } } /* short screens: extra Forge actions move into More, Settings stays */
     const optional = g.top.slice(2).concat(g.views, g.bottom.filter(b => b !== settings));
     let left = cap - must.length - (settings ? 1 : 0); let shown = optional; let more = [];
-    if (optional.length > left) { left = Math.max(0, left - 1); shown = optional.slice(0, left); more = optional.slice(left); }
+    if (optional.length > left || spill.length) { left = Math.max(0, left - 1); shown = optional.slice(0, left); more = spill.concat(optional.slice(left)); }
     const cur = g.views.find(v => v.active()); if (cur && more.includes(cur) && shown.length) { const sw = shown.filter(x => g.views.includes(x)).pop(); if (sw) { shown[shown.indexOf(sw)] = cur; more[more.indexOf(cur)] = sw; } }
     const set = new Set(shown); const topShown = g.top.slice(0, 2).concat(g.top.slice(2).filter(x => set.has(x)), g.views.filter(x => set.has(x)));
     const botShown = g.bottom.filter(b => b === settings || set.has(b));
     this._rail = new Map(); const btn = it => { this._rail.set(it.id, it); let on = false, bd = ''; try { on = !!(it.active && it.active()); } catch (_) {} try { bd = it.badge ? String(it.badge() || '') : ''; } catch (_) {} const ic = /^\s*</.test(it.icon || '') ? it.icon : DS.icon(it.icon || 'sparkle'); return '<button class="rb' + (on ? ' on' : '') + '" data-r="' + esc(it.id) + '" title="' + esc(it.label) + '" aria-label="' + esc(it.label) + (bd ? ' (' + esc(bd) + ')' : '') + '"' + (on ? ' aria-current="true"' : '') + (it.id === 'core:side' ? ' aria-controls="side" aria-expanded="' + (it.expanded ? 'true' : 'false') + '"' : '') + '>' + ic + (bd ? '<i class="bdg">' + esc(bd) + '</i>' : '') + '</button>'; };
     if (more.length) { const mi = { id: 'core:more', icon: 'more', label: 'More', run: () => ui.menu(more.map(m => ({ icon: /^\s*</.test(m.icon || '') ? 'sparkle' : m.icon, label: m.label, run: () => m.run() })), 'More') }; topShown.push(mi); }
-    const html = '<div class="rgrp top" role="group" aria-label="Navigation">' + topShown.map(btn).join('') + '</div>' + (g.forge.length ? '<div class="rgrp forge" role="group" aria-label="Forge actions">' + g.forge.map(btn).join('') + '</div>' : '') + '<div class="rsp"></div><div class="rgrp bottom" role="group" aria-label="App">' + botShown.map(btn).join('') + '</div>';
+    const html = '<div class="rgrp top" role="group" aria-label="Navigation">' + topShown.map(btn).join('') + '</div>' + (forge.length ? '<div class="rgrp forge" role="group" aria-label="Forge actions">' + forge.map(btn).join('') + '</div>' : '') + '<div class="rsp"></div><div class="rgrp bottom" role="group" aria-label="App">' + botShown.map(btn).join('') + '</div>';
     if (html !== this._railHtml) { const fid = document.activeElement && r.contains(document.activeElement) ? document.activeElement.dataset.r : null; r.innerHTML = html; this._railHtml = html; if (fid) { const f = r.querySelector('[data-r="' + fid + '"]'); if (f) f.focus(); } }
     if (!r._bound) { r._bound = true; r.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (!b) return; const it = this._rail.get(b.dataset.r); if (!it) return; try { it.run(); } catch (err) { DS.kernel.log('error', it.__owner || 'rail', err.message); ui.toast(it.label + ' failed: ' + err.message, 'err'); } setTimeout(() => this.renderRail(), 0); }); }
   },

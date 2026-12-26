@@ -42,7 +42,7 @@ const ui = DS.ui = {
   menu(items, title=''){
     const box = el('div', { class: 'menu' });
     const s = ui.sheet({ title: title || 'Options', node: box });
-    items.forEach(it => { const b = el('button', { class: it.danger ? 'danger' : '' }, (it.icon ? DS.icon(it.icon) : '') + '<span>' + esc(it.label) + '</span>'); b.onclick = () => { s.close(); it.run(); }; box.appendChild(b); });
+    items.forEach(it => { const b = el('button', { class: it.danger ? 'danger' : '' }, (it.icon ? DS.icon(it.icon) : '') + '<span>' + esc(it.label) + '</span>'); b.onclick = () => { s.close(); const f = it.run || it.onClick; if (f) f(); }; box.appendChild(b); });
     return s;
   },
   /* Full-screen panel for studios (images, video, apps...). render(bodyEl, close) */
