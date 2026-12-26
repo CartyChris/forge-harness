@@ -160,7 +160,7 @@ async def main():
         # 8. proactive: new labelled issue → auto triage + badge
         await pg.evaluate("DS.service('forge.superagent').config({ proactive: true })")
         MOCK['issues_v'] = 2; REQ.clear()
-        await pg.evaluate("DS.service('forge.superagent').poll('manual')"); await pg.wait_for_timeout(400)
+        await pg.evaluate("DS.service('forge.superagent').poll('manual')"); await pg.wait_for_function("(() => { const t = (DS.service('forge.superagent').items().find(i => i.key === 'issue:4')||{}).triage; return t && t.status !== 'running'; })()", timeout=10000)
         pr = await pg.evaluate("(() => { const s = DS.service('forge.superagent'); const it = s.items().find(i => i.key === 'issue:4'); return { unread: s.state().unread, tri: it && it.triage, badge: DS.kernel.list('view').find(v => v.id === 'superagent').badge(), posts: 0 }; })()")
         check('proactive: new "forge" issue auto-triaged + badge', pr['unread'] == 1 and pr['tri'] and pr['tri'].get('status') == 'done' and pr['badge'] == '1', pr)
         check('proactive never opens PRs', REQ and not any(x['m'] == 'POST' for x in REQ))
