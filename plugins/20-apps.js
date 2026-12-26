@@ -92,6 +92,11 @@ DS.plugin({
 .ap-full{position:fixed!important;top:0;right:0;bottom:0;left:0;z-index:9999;height:auto!important}
 .pv-bar{display:flex;gap:6px;padding:8px 16px;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--line)}
 .pv-wrap{flex:1;min-height:0;display:flex;justify-content:center;align-items:flex-start;padding:10px;overflow:auto;background:var(--bg-2)}
+.pv-mid{position:relative;flex:1;min-height:0;display:flex}.pv-bar .seg button{min-height:40px;min-width:40px}.pv-bar .btn.sm{min-height:40px}
+.pv-err{position:absolute;top:8px;left:8px;right:8px;z-index:3;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 8px 8px 12px;border-radius:12px;background:var(--card);color:var(--text);border:1px solid var(--danger);box-shadow:0 8px 24px #0006;font-size:13px}.pv-err[hidden]{display:none}
+.pv-err .m{flex:1 1 180px;min-width:0;max-height:88px;overflow:auto;overflow-wrap:anywhere;font:12px/1.45 var(--mono)}.pv-err .m b{display:block;font:600 13px/1.4 inherit;color:var(--danger)}.pv-err .btn{min-height:40px}
+.pv-new{padding:16px;color:#222;height:100%;overflow:auto;background:#f6f7fb}.pv-new h3{margin:0 0 4px;font-size:17px}.pv-new p{margin:0 0 12px;font-size:13px;color:#555}.st-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:10px}
+.st-card{display:flex;gap:10px;align-items:flex-start;text-align:left;padding:12px;border-radius:12px;border:1px solid var(--line-2);background:var(--card);color:var(--text);min-height:64px;cursor:pointer}.pv-new .st-card{background:#fff;color:#222;border-color:#d9dce6}.st-card:active{transform:scale(.98)}.st-card i{font-style:normal;font-size:22px;line-height:1.2}.st-card b{display:block;font-size:14px}.st-card span span{font-size:12px;opacity:.75}
 .pv-dev{background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 8px 30px #0004;border:6px solid var(--card-2);transition:width .2s}
 .pv-con{max-height:30%;min-height:44px;overflow:auto;border-top:1px solid var(--line);font-family:var(--mono);font-size:12px;padding:6px 16px}
 .pv-con .e{color:var(--danger)}.pv-con .w{color:var(--warn)}.pv-con div{padding:2px 0;border-bottom:1px dashed var(--line);white-space:pre-wrap;word-break:break-word}
@@ -99,7 +104,7 @@ DS.plugin({
 .ap-thumb iframe{width:390px!important;height:500px!important;transform:scale(.3077);transform-origin:0 0;pointer-events:none}`; document.head.appendChild(s); return () => s.remove(); });
 
     // console shim injected into previewed pages
-    const SHIM = '<script>(function(){var P=function(l,a){try{parent.postMessage({__forge:1,level:l,msg:[].map.call(a,function(x){try{return typeof x=="object"?JSON.stringify(x):String(x)}catch(e){return String(x)}}).join(" ")},"*")}catch(e){}};["log","info","warn","error"].forEach(function(k){var o=console[k];console[k]=function(){P(k,arguments);o&&o.apply(console,arguments)}});window.onerror=function(m,s,l,c){P("error",[m+(l?" (line "+l+")":"")])};window.addEventListener("unhandledrejection",function(e){P("error",["Unhandled rejection: "+(e.reason&&e.reason.message||e.reason)])});})();<\/script>';
+    const SHIM = '<script>(function(){var P=function(l,a){try{parent.postMessage({__forge:1,level:l,msg:[].map.call(a,function(x){try{return typeof x=="object"?JSON.stringify(x):String(x)}catch(e){return String(x)}}).join(" ")},"*")}catch(e){}};["log","info","warn","error"].forEach(function(k){var o=console[k];console[k]=function(){P(k,arguments);o&&o.apply(console,arguments)}});window.addEventListener("error",function(e){if(e.message)P("error",[e.message+(e.lineno?" (line "+e.lineno+")":"")])});window.addEventListener("unhandledrejection",function(e){P("error",["Unhandled rejection: "+(e.reason&&e.reason.message||e.reason)])});})();<\/script>';
     const withShim = html => /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, m => m + SHIM) : SHIM + html;
 
     async function inlineAssets(html, base) {
@@ -165,30 +170,51 @@ DS.plugin({
     }
     if (ctx.rail) ctx.rail({ id: 'preview', icon: 'play', label: 'Preview — run your apps & games', group: 'top', order: 42, run: () => DS.shell.show('preview'), active: () => DS.shell.current === 'preview' });
     ctx.view({ id: 'preview', title: 'Preview', icon: 'play', order: 15, mount(el) {
-      el.innerHTML = '<div class="vhead"><h2>Preview</h2></div><div class="pv-bar"><select class="sel grow" data-r="pick" style="min-width:0"></select><div class="seg" data-r="dev"><button data-d="390">📱</button><button data-d="768">Tablet</button><button data-d="0" class="on">Full</button></div><button class="icon-btn" data-r="reload" title="Reload">' + DS.icon('redo') + '</button><button class="icon-btn" data-r="full" title="Fullscreen">' + DS.icon('expand') + '</button></div><div class="pv-wrap"><div class="pv-dev" data-r="dev-box" style="width:100%;height:100%"></div></div><div class="pv-bar"><b class="sm">Console</b><span class="chip" data-r="cnt">0</span><span class="grow"></span><button class="btn sm" data-r="clr">Clear</button><button class="btn sm pri" data-r="send" disabled>Send errors to agent</button></div><div class="pv-con" data-r="con"><div class="muted">No output yet.</div></div>';
+      el.innerHTML = '<div class="vhead"><h2>Preview</h2></div><div class="pv-bar"><select class="sel grow" data-r="pick" style="min-width:0"></select><div class="seg" data-r="dev"><button data-d="390" title="Phone, 390 px wide">Phone</button><button data-d="768" title="Tablet, 768 px wide">Tablet</button><button data-d="0" class="on" title="Full width">Full</button></div><button class="icon-btn" data-r="new" title="New from a starter" aria-label="New from a starter">＋</button><button class="icon-btn" data-r="reload" title="Reload" aria-label="Reload">' + DS.icon('redo') + '</button><button class="icon-btn" data-r="full" title="Fullscreen">' + DS.icon('expand') + '</button></div><div class="pv-mid"><div class="pv-wrap"><div class="pv-dev" data-r="dev-box" style="width:100%;height:100%"></div></div><div class="pv-err" data-r="err" role="alert" hidden><div class="m" data-r="errm"></div><button class="btn sm pri" data-r="fix">Fix with AI</button><button class="icon-btn" data-r="errx" title="Dismiss" aria-label="Dismiss">✕</button></div></div><div class="pv-bar"><b class="sm">Console</b><span class="chip" data-r="cnt">0</span><span class="grow"></span><button class="btn sm" data-r="clr">Clear</button><button class="btn sm" data-r="send" disabled>Send errors to agent</button></div><div class="pv-con" data-r="con"><div class="muted">No output yet.</div></div>';
       const $ = r => el.querySelector('[data-r="' + r + '"]');
-      const pick = $('pick'), box = $('dev-box'), con = $('con'); let logs = [], frame = null, dev = 0;
-      const renderCon = () => { con.innerHTML = logs.length ? '' : '<div class="muted">No output yet.</div>'; logs.forEach(l => { const d = U.el('div', { class: l.level === 'error' ? 'e' : l.level === 'warn' ? 'w' : '' }); d.textContent = (l.level === 'error' ? '✖ ' : l.level === 'warn' ? '⚠ ' : '› ') + l.msg; con.appendChild(d); }); const errs = logs.filter(l => l.level === 'error').length; $('cnt').textContent = logs.length + (errs ? ' · ' + errs + ' err' : ''); $('cnt').className = 'chip' + (errs ? ' err' : ''); $('send').disabled = !errs; con.scrollTop = 1e9; };
+      const pick = $('pick'), box = $('dev-box'), con = $('con'); let logs = [], frame = null, dev = 0, loadN = 0;
+      const renderCon = () => { con.innerHTML = logs.length ? '' : '<div class="muted">No output yet.</div>'; logs.forEach(l => { const d = U.el('div', { class: l.level === 'error' ? 'e' : l.level === 'warn' ? 'w' : '' }); d.textContent = (l.level === 'error' ? '✖ ' : l.level === 'warn' ? '⚠ ' : '› ') + l.msg; con.appendChild(d); }); const errs = logs.filter(l => l.level === 'error').length; $('cnt').textContent = logs.length + (errs ? ' · ' + errs + ' err' : ''); $('cnt').className = 'chip' + (errs ? ' err' : ''); $('send').disabled = !errs; con.scrollTop = 1e9; strip(); };
+      /* distinct errors with counts; the strip stays away once dismissed until a new kind of error shows up */
+      const errList = () => { const m = new Map(); for (const l of logs) if (l.level === 'error') m.set(l.msg, (m.get(l.msg) || 0) + 1); return [...m]; };
+      let dismissed = new Set();
+      const strip = () => { const all = errList(), fresh = all.filter(e => !dismissed.has(e[0])); $('err').hidden = !fresh.length; if (!fresh.length) return;
+        $('errm').innerHTML = '<b>' + (fresh.length > 1 ? fresh.length + ' errors in this app' : 'This app hit an error') + '</b>' + fresh.slice(0, 3).map(e => '<div>' + esc(e[0].slice(0, 300)) + (e[1] > 1 ? ' ×' + e[1] : '') + '</div>').join('') + (fresh.length > 3 ? '<div>+' + (fresh.length - 3) + ' more in the console</div>' : ''); };
+      async function fix() {
+        const errs = errList(), path = st.project; if (!errs.length || !path) return;
+        const th = DS.store.activeThread(); if (th && DS.agent.isRunning(th)) return ctx.toast('The agent is still working in this chat. Try again when it finishes.', 'warn');
+        const warn = logs.filter(l => l.level === 'warn').slice(-5).map(l => l.msg);
+        DS.shell.show('thread');
+        await DS.threadView.submit('Fix the errors in ' + path + '. The Preview reported exactly this while running it:\n\n~~~\n' + errs.slice(0, 12).map(e => e[0].slice(0, 800) + (e[1] > 1 ? '  (×' + e[1] + ')' : '')).join('\n') + (warn.length ? '\n\nwarnings:\n' + warn.map(w => w.slice(0, 300)).join('\n') : '') + '\n~~~\n\nRead the file, repair the root cause with the smallest edit (fs_edit) in that same file, keep everything else working, then run app_inspect on it to confirm there are no errors.');
+        if (st.project === path && st.reload) { await st.reload(); ctx.toast('Preview reloaded after the fix', 'ok'); }
+      }
       const onMsg = e => { if (!frame || e.source !== frame.contentWindow || !e.data || !e.data.__forge) return; logs.push({ level: e.data.level, msg: String(e.data.msg).slice(0, 2000) }); if (logs.length > 300) logs.shift(); renderCon(); };
       window.addEventListener('message', onMsg);
-      const sizeDev = () => { box.style.width = dev ? Math.min(dev, el.clientWidth - 20) + 'px' : '100%'; box.style.height = dev ? (dev === 390 ? '700px' : '900px') : '100%'; box.style.flex = 'none'; };
+      /* a device frame keeps its true CSS width and is scaled down to fit, so a tablet layout is a tablet layout on a phone */
+      const sizeDev = () => { const avail = $('dev-box').parentElement.clientWidth - 32, h = dev === 390 ? 760 : 1024, k = dev && avail > 0 ? Math.min(1, avail / dev) : 1;
+        box.style.boxSizing = 'content-box'; box.style.flex = 'none'; box.style.width = dev ? dev * k + 'px' : 'calc(100% - 12px)'; box.style.height = dev ? h * k + 'px' : 'calc(100% - 12px)';
+        if (frame) { frame.style.width = dev ? dev + 'px' : '100%'; frame.style.height = dev ? h + 'px' : '100%'; frame.style.transformOrigin = '0 0'; frame.style.transform = k < 1 ? 'scale(' + k + ')' : ''; } };
+      const ro = window.ResizeObserver ? new ResizeObserver(() => sizeDev()) : null; if (ro) ro.observe(box.parentElement);
+      function starterCards(host, done) { const S = DS.service('forge.starters'); if (!S) return false; const g = U.el('div', { class: 'st-grid' });
+        S.list().forEach(x => { const b = U.el('button', { class: 'st-card', type: 'button', 'data-starter': x.name }, '<i>' + esc(x.emoji) + '</i><span><b>' + esc(x.title) + '</b><span>' + esc(x.sub) + '</span></span>'); b.onclick = async () => { b.disabled = true; try { const r2 = await S.create(x.name); if (done) done(); openPreview(r2.path); } catch (e) { b.disabled = false; ctx.toast(e.message, 'err'); } }; g.appendChild(b); });
+        host.appendChild(g); return true; }
       async function load() {
-        const p = st.project; logs = []; renderCon(); box.innerHTML = '';
-        if (!p) { box.innerHTML = '<div class="empty-v" style="padding:24px;color:#333">No app yet. Try <b>/app</b> or “build a snake game”.</div>'; return; }
+        const p = st.project, n = ++loadN; logs = []; dismissed = new Set(); renderCon(); box.innerHTML = ''; frame = null;
+        if (!p) { const w = U.el('div', { class: 'pv-new' }, '<h3>No app yet</h3><p>Ask for one in chat (“build a snake game”), or start from one of these and change it.</p>'); box.appendChild(w); starterCards(w); return; }
         let html; try { html = (await DS.fs.read(p)).content; } catch (_) { box.innerHTML = '<div class="empty-v" style="padding:24px;color:#333">Not found: ' + esc(p) + '</div>'; return; }
-        html = withShim(await inlineAssets(html, p)); frame = U.sandboxFrame(html); frame.dataset.path = p; box.appendChild(frame);
+        html = withShim(await inlineAssets(html, p)); if (n !== loadN) return; box.innerHTML = ''; frame = U.sandboxFrame(html); frame.dataset.path = p; box.appendChild(frame); sizeDev();
       }
       async function refreshPick() { const ps = await listProjects(); if (st.project && !ps.includes(st.project)) ps.unshift(st.project); if (!st.project && ps[0]) st.project = ps[0]; pick.innerHTML = ps.length ? ps.map(p => '<option' + (p === st.project ? ' selected' : '') + ' value="' + esc(p) + '">' + esc(p.replace(/^\/apps\//, '')) + '</option>').join('') : '<option>(no apps in /apps)</option>'; }
       pick.onchange = () => { st.project = pick.value; load(); };
       $('dev').querySelectorAll('button').forEach(b => b.onclick = () => { dev = +b.dataset.d; $('dev').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); sizeDev(); });
       $('reload').onclick = load; $('clr').onclick = () => { logs = []; renderCon(); };
       $('full').onclick = () => { if (frame && frame.requestFullscreen) frame.requestFullscreen().catch(() => box.classList.toggle('ap-full')); };
-      $('send').onclick = () => { const errs = logs.filter(l => l.level === 'error').map(l => '- ' + l.msg).join('\n'); DS.shell.show('thread'); DS.threadView.submit('Fix these errors in ' + st.project + ':\n' + errs); };
+      $('send').onclick = $('fix').onclick = fix; $('errx').onclick = () => { errList().forEach(e => dismissed.add(e[0])); strip(); };
+      $('new').onclick = () => { const node = U.el('div'); let sh; if (!starterCards(node, () => sh && sh.close())) return ctx.toast('Starters are not available in this build', 'warn'); sh = DS.ui.sheet({ title: 'New from a starter', node, actions: [{ label: 'Close' }] }); };
       st.reload = async () => { await refreshPick(); await load(); };
       const offFs = DS.bus.on ? DS.bus.on('fs:change', ev => { const p = ev && (ev.path || ev); const dir = st.project && st.project.replace(/\/[^/]*$/, ''); if (dir && typeof p === 'string' && p.startsWith(dir)) { clearTimeout(st._fsT); st._fsT = setTimeout(load, 250); } }) : null;
       const offOpen = ctx.on('apps:open', () => st.reload());
       st.reload();
-      return () => { window.removeEventListener('message', onMsg); if (typeof offFs === 'function') offFs(); if (typeof offOpen === 'function') offOpen(); st.reload = null; };
+      return () => { if (ro) ro.disconnect(); window.removeEventListener('message', onMsg); if (typeof offFs === 'function') offFs(); if (typeof offOpen === 'function') offOpen(); st.reload = null; };
     }, onShow() { st.reload && st.reload(); } });
 
     // ---------- tools ----------
@@ -242,7 +268,7 @@ DS.plugin({
       { say: 'Planning the ' + title + ' build.', tool: { name: 'update_plan', args: { steps: [{ text: 'Write single-file ' + title + ' (mobile + touch)', status: 'doing' }, { text: 'Save to /apps/' + name + '/', status: 'pending' }, { text: 'Open in Preview', status: 'pending' }] } } },
       { say: 'Writing `/apps/' + name + '/index.html`.', tool: { name: 'app_create', args: { name, files: [{ path: 'index.html', content: html }] } } },
       { tool: r => ({ name: 'app_preview', args: { path: (r.find(x => x && x.entry) || {}).entry || '/apps/' + name + '/index.html' } }) },
-      { final: '**' + title + '** is live in the Preview tab → `/apps/' + name + '/index.html`\n\n- ' + feat + '\n- Self-contained single file, no dependencies, works offline\n- Console panel in Preview catches errors — hit *Send errors to agent* to fix them\n\nWant changes? Ask e.g. “make it faster” or edit the file directly.' },
+      { final: '**' + title + '** is live in the Preview tab → `/apps/' + name + '/index.html`\n\n- ' + feat + '\n- Self-contained single file, no dependencies, works offline\n- Console panel in Preview catches errors — hit *Fix with AI* to repair them\n\nWant changes? Ask e.g. “make it faster” or edit the file directly.' },
     ];
     const hasTool = n => { try { return !!DS.agent.tool('update_plan'); } catch (_) { return false; } };
     const wrap = s => hasTool() ? s : s.slice(1);
