@@ -127,6 +127,13 @@ async def main():
         fr = await pg.evaluate("window.__frames")
         check('newest app frame goes with the call after app_inspect, once', [len(c['images']) for c in r['calls']] == [0, 0, 1, 0] and 'screenshot of the running app /vis/index.html' in r['calls'][2]['last'] and fr == ['/vis/index.html'], {'r': r, 'fr': fr})
         await pg.evaluate("DS.service('forge.observe').lastFrame = window.__hadLF")
+        # same path with the real Observatory (no stub): a real frame of a running canvas app reaches the model
+        anim = '<!doctype html><title>anim</title><canvas id="c" width="320" height="480"></canvas><script>const x=document.getElementById("c").getContext("2d");let n=0;(function f(){n+=4;x.fillStyle="#123";x.fillRect(0,0,320,480);x.fillStyle="#fc0";x.fillRect(n%280,200,60,60);x.fillStyle="#4af";x.beginPath();x.arc(160,n%440,30,0,7);x.fill();requestAnimationFrame(f)})()</script>'
+        C = '```tool_call\n' + __import__('json').dumps({'name': 'app_create', 'arguments': {'name': 'anim', 'html': anim, 'open': False}}) + '\n```'
+        I = '```tool_call\n{"name":"app_inspect","arguments":{"path":"/apps/anim/","ms":2000}}\n```'
+        r = await q([{'text': C}, {'text': I}, {'text': 'ok'}], 'say it')
+        im = r['calls'][2]['images'] if len(r['calls']) > 2 else []
+        check('real app frame (no stub) reaches the model as a jpeg Blob', r['tools'] == ['app_create:ok', 'app_inspect:ok'] and len(im) == 1 and im[0].startswith('image/jpeg:') and int(im[0].split(':')[1]) > 500, r)
         r = await q([{'text': 'SUMMARY'}, {'text': 'answer'}], 'say it', pre="for (let i = 0; i < 10; i++) { const c = 'A' + i + 'y'.repeat(9000); t.messages.push({ id: 'u' + i, role: 'user', content: 'Q' + i + 'x'.repeat(9000), ts: 1 }, { id: 'a' + i, role: 'assistant', parts: [{ type: 'text', text: c }], api: [{ role: 'assistant', content: c }], ts: 1, meta: {} }); }")
         check('long thread: quick tier writes the summary, then the real call', r['calls'][0]['tier'] == 'quick' and 'Q0' in r['calls'][0]['last'] and r['text'] == 'answer' and len(r['calls']) == 2 and r['calls'][1]['n'] < 21, {**r, 'calls': [(c['tier'], c['n']) for c in r['calls']]})
         await pg.evaluate("DS.store.state.toggles.deep = true")
