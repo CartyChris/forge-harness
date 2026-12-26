@@ -239,7 +239,7 @@ DS.plugin({
     ];
     const VERB = /\b(build|make|create|code|write|generate|give me)\b/i;
     const script = (name, html, title, feat) => [
-      { say: 'Planning the ' + title + ' build.', tool: { name: 'update_plan', args: { plan: [{ step: 'Write single-file ' + title + ' (mobile + touch)', status: 'in_progress' }, { step: 'Save to /apps/' + name + '/', status: 'pending' }, { step: 'Open in Preview', status: 'pending' }] } } },
+      { say: 'Planning the ' + title + ' build.', tool: { name: 'update_plan', args: { steps: [{ text: 'Write single-file ' + title + ' (mobile + touch)', status: 'doing' }, { text: 'Save to /apps/' + name + '/', status: 'pending' }, { text: 'Open in Preview', status: 'pending' }] } } },
       { say: 'Writing `/apps/' + name + '/index.html`.', tool: { name: 'app_create', args: { name, files: [{ path: 'index.html', content: html }] } } },
       { tool: r => ({ name: 'app_preview', args: { path: (r.find(x => x && x.entry) || {}).entry || '/apps/' + name + '/index.html' } }) },
       { final: '**' + title + '** is live in the Preview tab → `/apps/' + name + '/index.html`\n\n- ' + feat + '\n- Self-contained single file, no dependencies, works offline\n- Console panel in Preview catches errors — hit *Send errors to agent* to fix them\n\nWant changes? Ask e.g. “make it faster” or edit the file directly.' },

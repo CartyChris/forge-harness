@@ -70,7 +70,7 @@ DS.toolkit = (() => {
     const sch = def.parameters || {}; const props = sch.properties || {}; const out = Object.assign({}, args); const errors = [], fixes = [];
     if (out.__parseError) return { args: out, errors: ['arguments were not valid JSON: ' + out.__parseError], fixes };
     /* map obvious synonyms onto required props (file→path, filename→path, content→text …) */
-    const SYN = { path: ['file', 'filename', 'file_path', 'filepath', 'target'], content: ['text', 'body', 'data', 'contents', 'code', 'html', 'source'], query: ['q', 'search', 'term', 'keywords', 'question'], url: ['link', 'href', 'uri', 'page'], cmd: ['command', 'cmdline', 'script'], code: ['source', 'script', 'js', 'python'], prompt: ['description', 'text', 'query'] };
+    const SYN = { steps: ['plan', 'todos', 'items', 'tasks'], path: ['file', 'filename', 'file_path', 'filepath', 'target'], content: ['text', 'body', 'data', 'contents', 'code', 'html', 'source'], query: ['q', 'search', 'term', 'keywords', 'question'], url: ['link', 'href', 'uri', 'page'], cmd: ['command', 'cmdline', 'script'], code: ['source', 'script', 'js', 'python'], prompt: ['description', 'text', 'query'] };
     for (const k of Object.keys(props)) if (out[k] === undefined && SYN[k]) for (const s of SYN[k]) if (out[s] !== undefined && !props[s]) { out[k] = out[s]; delete out[s]; fixes.push(s + '→' + k); break; }
     for (const [k, p] of Object.entries(props)) {
       const v = out[k]; if (v === undefined || v === null) continue; const ty = p.type;
