@@ -198,7 +198,7 @@ DS.plugin({
       detail: a => { const c = a.html || a.content || (Array.isArray(a.files) && a.files[0] && a.files[0].content) || ''; return { path: '/apps/' + slug(a.name || 'app') + '/', preview: c ? { kind: 'diff', before: '', after: String(c).slice(0, 4000) } : undefined }; },
       async run(a, t) {
         /* accept every shape models actually send: html/content/code string, files as a {path: content} map, a single file object */
-        let fl = a.files; if (fl && !Array.isArray(fl) && typeof files === 'object') fl = fl.path ? [fl] : Object.entries(fl).map(([path, content]) => ({ path, content: typeof content === 'string' ? content : JSON.stringify(content) }));
+        let fl = a.files; if (fl && !Array.isArray(fl) && typeof fl === 'object') fl = fl.path ? [fl] : Object.entries(fl).map(([path, content]) => ({ path, content: typeof content === 'string' ? content : JSON.stringify(content) }));
         if ((!fl || !fl.length) && (a.html || a.content || a.code)) fl = [{ path: 'index.html', content: String(a.html || a.content || a.code) }];
         a.files = fl; if (a.open === undefined) a.open = true;
         const dir = '/apps/' + slug(a.name || 'app'); if (!Array.isArray(a.files) || !a.files.length) throw new Error('give html (a complete index.html) or files:[{path,content}]'); const files = await writeApp(t.thread, dir, a.files); const entry = files.find(f => /index\.html$/.test(f)) || files[0]; if (a.open) openPreview(entry); return { dir, files, entry }; },

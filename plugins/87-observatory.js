@@ -161,10 +161,10 @@ DS.plugin({
     const PROBE = '<script>(function(){var N="' + NONCE + '",t0=Date.now(),fc=0,k=0;function P(o){o.__eye=N;try{parent.postMessage(o,"*")}catch(e){}}' +
       '(function L(){fc++;requestAnimationFrame(L)})();' +
       'function sig(c){try{var s=document.createElement("canvas");s.width=16;s.height=16;var x=s.getContext("2d");x.drawImage(c,0,0,16,16);var d=x.getImageData(0,0,16,16).data,a=[];for(var i=0;i<d.length;i+=4)a.push((d[i]*3+d[i+1]*4+d[i+2])>>3);return a}catch(e){return null}}' +
-      'function shot(c){try{var w=200,h=Math.max(1,Math.round(c.height*w/Math.max(1,c.width)));if(h>300){h=300;w=Math.round(c.width*h/Math.max(1,c.height))}var s=document.createElement("canvas");s.width=w;s.height=h;var x=s.getContext("2d");x.drawImage(c,0,0,w,h);return s.toDataURL("image/jpeg",.6)}catch(e){return ""}}' +
+      'function shot(c,W,H,q){try{if(!c.width||!c.height)return null;var f=Math.min(W/c.width,H/c.height),w=Math.max(1,Math.round(c.width*f)),h=Math.max(1,Math.round(c.height*f));var s=document.createElement("canvas");s.width=w;s.height=h;var x=s.getContext("2d");x.drawImage(c,0,0,w,h);return{img:s.toDataURL("image/jpeg",q),w:w,h:h}}catch(e){return null}}' +
       'function boxes(){var o=[],els=document.body?document.body.getElementsByTagName("*"):[];for(var i=0;i<els.length&&o.length<140;i++){var e=els[i],r=e.getBoundingClientRect();if(r.width<4||r.height<4||r.bottom<0||r.top>innerHeight*1.5)continue;var cs=getComputedStyle(e);if(cs.visibility=="hidden"||cs.display=="none"||+cs.opacity===0)continue;o.push([Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height),e.tagName.toLowerCase(),cs.backgroundColor,(e.children.length?"":(e.textContent||"").trim().slice(0,24))])}return o}' +
       'function snap(){requestAnimationFrame(function(){var c=document.querySelector("canvas"),el=(Date.now()-t0)/1000;var r={type:"snap",k:k++,fps:Math.round(fc/Math.max(.2,el)),title:document.title||"",text:(document.body&&document.body.innerText||"").replace(/\\s+/g," ").slice(0,500),w:innerWidth,h:innerHeight,n:document.getElementsByTagName("*").length,buttons:document.querySelectorAll("button,[role=button],a[href]").length,inputs:document.querySelectorAll("input,textarea,select").length,keys:!!(window.onkeydown||document.onkeydown||window.onkeyup||document.onkeyup||document.body&&document.body.onkeydown),boxes:boxes()};' +
-      'if(c){r.canvas={w:c.width,h:c.height,img:shot(c),sig:sig(c),n:document.querySelectorAll("canvas").length}}P(r);fc=0;t0=Date.now()})}' +
+      'if(c){var S=shot(c,200,300,.6);r.canvas={w:c.width,h:c.height,img:S?S.img:"",sig:sig(c),n:document.querySelectorAll("canvas").length};if(r.k%3==1)r.canvas.big=shot(c,Math.min(640,c.width),Math.min(800,c.height),.72)}P(r);fc=0;t0=Date.now()})}' +
       'var iv=setInterval(snap,700);setTimeout(snap,250);setTimeout(function(){clearInterval(iv);iv=setInterval(snap,2500)},20000);setTimeout(function(){clearInterval(iv)},120000);' +
       'addEventListener("message",function(e){if(e.data&&e.data.__eyePing===N)snap()});})();<\/script>';
     function sigStats(a, b) {
@@ -195,7 +195,15 @@ DS.plugin({
       eye.stats = { elements: d.n, buttons: d.buttons, inputs: d.inputs, keys: d.keys, canvas: d.canvas ? { w: d.canvas.w, h: d.canvas.h, count: d.canvas.n, blank: st.blank, motion: st.motion } : null };
       if (st.motion != null) eye.motionHist.push(st.motion); if (eye.motionHist.length > 30) eye.motionHist.shift();
       if (d.canvas && d.canvas.img && (!prev || !prev.canvas || st.motion == null || st.motion > 0.4 || eye.frames.length < 3)) { eye.frames.push({ t: wall(), img: d.canvas.img, motion: st.motion }); if (eye.frames.length > MAX_FRAMES) eye.frames.shift(); }
+      if (d.canvas) { const b = d.canvas.big; if (b && /^data:image\/jpeg;base64,/.test(b.img)) eye.big = { img: b.img, w: +b.w, h: +b.h, path: eye.path, t: wall() }; delete d.canvas.big; }
       dirty();
+    }
+    /* newest real canvas frame of a running app (all apps, or one path / folder); null when it draws no canvas */
+    function lastFrame(path) {
+      let p = path ? DS.fs.norm(String(path)) : ''; if (p && !/\.html?$/i.test(p)) p = p.replace(/\/$/, '') + '/index.html';
+      const newest = new Map(); for (const e of eyes) if (e.snaps && (!p || e.path === p)) newest.set(e.path, e);
+      let best = null; for (const e of newest.values()) if (e.big && (!best || e.big.t > best.t)) best = e.big;
+      return best ? Object.assign({}, best) : null;
     }
     function verdict(eye) {
       const c = eye.stats && eye.stats.canvas; const m = eye.motionHist.slice(-5); const avg = m.length ? m.reduce((a, b) => a + b, 0) / m.length : null;
@@ -204,7 +212,9 @@ DS.plugin({
       if (eye.stats && eye.stats.elements > 3) return { k: 'ok', t: 'UI rendered' };
       return { k: 'warn', t: eye.snaps ? 'almost empty page' : 'loading…' };
     }
-    const newEye = (path, why) => ({ path, why, t: wall(), console: [], errors: 0, snaps: 0, frames: [], motionHist: [], boxes: [], stats: null, fps: 0, title: '', text: '', last: null });
+    const eyes = [];
+    const newEye = (path, why) => { const e = blankEye(path, why); eyes.push(e); if (eyes.length > 16) eyes.shift(); return e; };
+    const blankEye = (path, why) => ({ path, why, t: wall(), console: [], errors: 0, snaps: 0, frames: [], motionHist: [], boxes: [], stats: null, fps: 0, title: '', text: '', last: null, big: null });
     /* background capture (offscreen frames are throttled by browsers, so it sits inside the viewport, invisible, behind the UI) */
     let bgFrame = null, bgOff = null, bgTimer = 0;
     function eyeLoad(run, path, why) {
@@ -535,7 +545,7 @@ DS.plugin({
     function demo() { const t = DS.store.newThread(); DS.shell.show('thread'); DS.agent.run(t, 'watch an agent build a tiny canvas game').catch(() => {}); setTimeout(() => DS.shell.show('observe'), 300); }
     ctx.command({ name: 'observe', desc: 'Open the Observatory (live agent visibility)', run: () => DS.shell.show('observe') });
 
-    const api = { runs: () => [...runs.values()], run: id => runs.get(id), selected: () => sel(), select: id => { selected = id; render(); }, exportRun, verdict, setCutoff: v => { cutoff = v; render(); }, demo };
+    const api = { runs: () => [...runs.values()], run: id => runs.get(id), selected: () => sel(), select: id => { selected = id; render(); }, exportRun, verdict, lastFrame, setCutoff: v => { cutoff = v; render(); }, demo };
     ctx.provide('forge.observe', api);
   }
 });

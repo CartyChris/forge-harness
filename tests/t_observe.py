@@ -43,6 +43,12 @@ async def main():
         check('agent\'s eye ran the game: snapshots + real canvas frames', e.get('snaps', 0) >= 2 and e.get('frames', 0) >= 1 and (e.get('canvas') or {}).get('w', 0) > 0, e)
         check('agent\'s eye verdict: animating, no errors', e.get('verdict') == 'animating' and e.get('errors') == 0, e)
         check('app_inspect result reaches the agent (final answer mentions it)', 'animating' in r['last'] and 'fps' in r['last'], r['last'])
+        lf = await pg.evaluate("""(async () => { const O = DS.service('forge.observe'); await DS.fs.write('/apps/plain/index.html', '<!doctype html><title>p</title><body><h1>No canvas here</h1><button>ok</button></body>');
+          await DS.agent.tool('app_inspect').run({ path: '/apps/plain/', ms: 1200 }, {});
+          const f = O.lastFrame('/apps/orbit-dodge/'), any = O.lastFrame(); const dim = f && await new Promise(r => { const i = new Image(); i.onload = () => r([i.naturalWidth, i.naturalHeight]); i.onerror = () => r(null); i.src = f.img; });
+          return { ok: !!f && /^data:image\\/jpeg;base64,/.test(f.img), w: f && f.w, h: f && f.h, path: f && f.path, age: f && Date.now() - f.t, dim, any: any && any.path, plain: O.lastFrame('/apps/plain/index.html'), none: O.lastFrame('/apps/nope/') }; })()""")
+        check('lastFrame: real jpeg of the game with true size, path and time', lf['ok'] and lf['dim'] == [lf['w'], lf['h']] and lf['w'] >= 300 and lf['path'] == '/apps/orbit-dodge/index.html' and 0 <= lf['age'] < 60000 and lf['any'] == lf['path'], {k: v for k, v in lf.items() if k != 'img'})
+        check('lastFrame: null for an app without a canvas and for an unknown path', lf['plain'] is None and lf['none'] is None, [bool(lf['plain']), bool(lf['none'])])
         # 2. scripted: reasoning + web
         await pg.evaluate(SETUP)
         await pg.evaluate("""(async () => { const s = DS.store.settings(); s.forceSim = false; s.provider = 'scripted';
