@@ -7,6 +7,7 @@ const TV = DS.threadView = {
     this.msgsEl = $('#msgs', root); this.inEl = $('#msgs-in', root); this.buildComposer();
     this.jumpEl = el('button', { id: 'jump', type: 'button', hidden: '' }); $('#composer', root).appendChild(this.jumpEl); this.jumpEl.onclick = () => { this.scroll(true); };
     this.msgsEl.addEventListener('scroll', () => { this.stick = this.msgsEl.scrollHeight - this.msgsEl.scrollTop - this.msgsEl.clientHeight < 90; if (this.stick) this._new = false; this.syncJump(); }, { passive: true });
+    for (const ev of ['wheel', 'touchstart', 'pointerdown', 'keydown']) this.msgsEl.addEventListener(ev, () => { this._hold = null; }, { passive: true });
     if (window.ResizeObserver) new ResizeObserver(() => { const th = Store.activeThread(); if (this.stick && th && th.messages.length) this.msgsEl.scrollTop = this.msgsEl.scrollHeight; }).observe(this.inEl); /* late growth (images, plugin buttons) keeps the bottom pinned */
     const b = DS.bus;
     b.on('thread:switch', () => this.renderAll()); b.on('workspace:switch', () => this.renderAll());
@@ -28,18 +29,22 @@ const TV = DS.threadView = {
   },
   onShow() { this.renderAll(); setTimeout(() => { const th = Store.activeThread(); if (!th || !th.messages.length) this.msgsEl.scrollTop = 0; else if (this.stick) this.scroll(true); }, 30); },
   topTurn() { const y = this.msgsEl.getBoundingClientRect().top; for (const n of this.inEl.children) { const b = n.getBoundingClientRect(); if (b.bottom > y && n.dataset.id) return { id: n.dataset.id, y: b.top }; } return null; },
+  /* estimated heights of off-screen turns turn real over a few frames after a rebuild: keep the turn being read in place until they settle */
+  hold(k) {
+    this._hold = k; let n = 0; const step = () => { if (this._hold !== k) return; const r = this.nodes.get(k.id); if (!r || this.stick && n) { this._hold = null; return; } const d = r.el.getBoundingClientRect().top - k.y; if (d) this.msgsEl.scrollTop += d; if (++n < 12) requestAnimationFrame(step); else { this._hold = null; this.syncJump(); } }; step(); this.syncJump();
+  },
   scroll(force) {
     if (this._bulk) return; /* one scroll after the whole list is built, not one layout per message */
-    if (force) { this.stick = true; this._new = false; } if (!this.stick) { if (DS.agent.isRunning(Store.activeThread())) this._new = true; return this.syncJump(); }
+    if (force) { this._hold = null; this.stick = true; this._new = false; } if (!this.stick) { if (DS.agent.isRunning(Store.activeThread())) this._new = true; return this.syncJump(); }
     this.msgsEl.scrollTop = this.msgsEl.scrollHeight; this.syncJump();
   },
   syncJump() { const j = this.jumpEl; if (!j) return; const th = Store.activeThread(); j.hidden = this.stick || !th || !th.messages.length; const k = this._new ? 'New text' : 'Jump to latest'; if (j._k !== k) { j._k = k; j.innerHTML = DS.icons.chev + '<span>' + k + '</span>'; j.classList.toggle('new', !!this._new); } },
   /* ---------- message list ---------- */
   renderAll() {
-    if (!this.inEl) return; const th = Store.activeThread(); const keep = !this.stick && th && this._thId === th.id ? this.topTurn() : null; this._thId = th && th.id; this.nodes.clear(); /* a reader who scrolled up stays where they are */ this.inEl.innerHTML = '';
+    if (!this.inEl) return; const th = Store.activeThread(); const keep = !this.stick && th && this._thId === th.id ? this._hold || this.topTurn() : null; this._thId = th && th.id; this.nodes.clear(); /* a reader who scrolled up stays where they are */ this.inEl.innerHTML = '';
     if (!th || !th.messages.length) { this.renderEmpty(); this.renderPlan(); return; }
     this._bulk = true; const fr = document.createDocumentFragment(); try { for (const m of th.messages) fr.appendChild(this.buildMsg(m, th)); } finally { this._bulk = false; } this.inEl.appendChild(fr); this.inEl.classList.toggle('long', th.messages.length > 30); this.renderPlan();
-    const kn = keep && this.nodes.get(keep.id); if (kn) { this.msgsEl.scrollTop += kn.el.getBoundingClientRect().top - keep.y; this.syncJump(); } else this.scroll(true);
+    if (keep && this.nodes.get(keep.id)) this.hold(keep); else this.scroll(true);
   },
   renderEmpty() {
     const sugg = DS.kernel.list('suggestion'); const live = DS.providers.isLive();
