@@ -29,7 +29,7 @@ const FS = DS.fs = {
   norm: normPath,
   backend() { const w = Store.ws(); return (w && w.backend) || { type: 'mem' }; },
   isBridge() { return this.backend().type === 'bridge'; },
-  isBinary(content) { return typeof content === 'string' && /^data:[^;,]+(;[^,]*)?,/.test(content.slice(0, 80)); },
+  isBinary(content) { return typeof content === 'string' && /^data:[^;,]+(;[^,]*)?,/.test(content.slice(0, 200)); },
   _emit(path, kind) { DS.bus.emit('fs:change', { path, kind }); },
   async list(dir = '/') {
     dir = normPath(dir);

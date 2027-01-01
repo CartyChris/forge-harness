@@ -243,8 +243,10 @@ const TV = DS.threadView = {
     for (const f of files) {
       if (gg.includes(f)) continue;
       if (DS.images.is(f)) { if (this.ctx.filter(c => c.image).length >= 8) { ui.toast('Up to 8 pictures in one message', 'warn'); continue; } try { const a = await DS.images.add(f); this.ctx.push({ name: a.name, image: a }); } catch (e) { ui.toast(e.message, 'err', 5000); } continue; }
-      if (f.size > 400000) { ui.toast(f.name + ' is too large (400 KB max)', 'warn'); continue; }
-      const t = await f.text(); if (/\u0000/.test(t.slice(0, 4000))) { ui.toast(f.name + ' is not a text file or a picture', 'warn', 4000); continue; } this.ctx.push({ name: f.name, text: t });
+      const D = DS.service('forge.documents');
+      if (D && D.supports(f.name)) { try { for (const c of await D.toContext(f)) this.ctx.push(c); } catch (e) { ui.toast(e.message, 'err', 6000); } this.renderCtx(); continue; }
+      if (f.size > (D ? 3e6 : 400000)) { ui.toast(f.name + ' is too large (' + (D ? '3 MB' : '400 KB') + ' max)', 'warn'); continue; }
+      const t = await f.text(); if (/\u0000/.test(t.slice(0, 4000))) { ui.toast(f.name + ' is not a text file or a picture', 'warn', 4000); continue; } this.ctx.push(D ? await D.attach(f.name, t) : { name: f.name, text: t });
     }
     this.renderCtx(); this.syncSend(); if (!gg.length) this.ta.focus();
   },

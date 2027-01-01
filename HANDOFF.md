@@ -11,6 +11,7 @@ Forge is a single-file, plugin-first AI agent harness. It must run from iOS Safa
   - Every suite must print `FAILS: none`.
   - `python3 tests/tools/inventory.py <html> out.json`, then `--compare before.json after.json`, proves nothing was removed.
   - `t_gguf` runs the real on-device engine: `npm pack @wllama/wllama@4.1.0`, unpack, set `WLLAMA_DIR` to its `package/` dir.
+  - `t_documents` needs python-docx, openpyxl, python-pptx and reportlab; `PDFJS_DIR` = unpacked `pdfjs-dist@6.5.438` adds the scan and password cases.
   - `t_ide_ghost` needs `npm pack monaco-editor@0.57.0`, with the path to the unpacked `package/` dir as arg 2.
 - Vercel: `cd vercel && node test/run.mjs` (25 checks).
 

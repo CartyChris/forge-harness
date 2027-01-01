@@ -199,6 +199,7 @@ DS.plugin({
     async function upload(dir) {
       const inp = U.el('input', { type: 'file', multiple: 'multiple' });
       inp.onchange = async () => { let n = 0; for (const file of inp.files) {
+        const D = DS.service('forge.documents'); if (D && /\.zip$/i.test(file.name) && await DS.ui.confirm('Unpack ' + file.name + ' into ' + dir + '?', 'Unpack')) { try { const r = await D.unpack(await D.unzip(new Uint8Array(await file.arrayBuffer())), dir === '/' ? '' : dir); ctx.toast('Unpacked ' + r.n + ' files' + (r.skipped ? ', ' + r.skipped + ' left out' : ''), 'ok'); } catch (e) { ctx.toast(e.message, 'err'); } continue; }
         if (file.size > 3e6) { ctx.toast(file.name + ' is too large (3 MB max)', 'warn'); continue; }
         const textual = /^text\/|json|xml|svg|javascript/.test(file.type) || KIND[ext(file.name)] && !/image/.test(KIND[ext(file.name)]) || CODE.test(ext(file.name));
         const content = textual ? await file.text() : await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });

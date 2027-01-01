@@ -45,6 +45,13 @@ setting, service and saved-data key before and after, and exits 1 when one is mi
 - Cost view: list prices for four OpenAI GPT-6 models are filled in, as read on 2027-01-01. Change them if yours differ.
 - The local bridge (Node and Python) and a stdio MCP server are now tested for real: `tests/t_bridge.py`.
 
+## Documents
+- Attach PDF, Word, Excel, PowerPoint and zip files (they were refused before). They are read inside the page (`plugins/17-documents.js`). A zip is unpacked into `/uploads`.
+- Ordinary PDFs need no download. Scans, encrypted files and odd fonts use pdf.js 6.5.438 from cdn.jsdelivr.net (the CDN address itself is unverified; tested with the same npm package). Pages of a scan are attached as pictures.
+- A long text goes to `/uploads`; the model gets the start and reads on from there. Text files up to 3 MB (400 KB before).
+- New tools `doc_read` and `doc_create` (real .docx, .xlsx, .pptx), and `/docx` to save the last answer. Checked with python-docx, openpyxl, python-pptx and LibreOffice, not with Microsoft Office.
+- Workspace files with a long type name, such as .docx, now count as binary everywhere.
+
 ## Not verified here
 - No live API was called: provider replies in the tests are mocked from the published formats.
 - No physical iPhone. CDN addresses were not reachable from the build machine; the wllama package itself was run for real from npm.
