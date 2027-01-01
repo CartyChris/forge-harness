@@ -31,7 +31,7 @@ DS.plugin({
       .ck-files{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margin-top:4px;word-break:break-all}
       .ck-fork{display:flex;align-items:center;gap:8px;margin:4px 0 12px;flex-wrap:wrap}
       .ck-fork .chip{cursor:pointer;min-height:32px;display:inline-flex;align-items:center;gap:6px}
-      .ck-ub{display:flex;justify-content:flex-end;gap:6px;margin-top:4px;opacity:.75}
+      .ck-ub{display:flex;justify-content:flex-end;gap:6px;margin-top:4px;opacity:.75}.uacts .ck-ub{order:-1;gap:0;margin:0;opacity:1}.uacts .ck-ub button{border:0;border-radius:8px;min-height:0;padding:0 8px;min-width:0;width:auto;font-size:12px}
       .ck-ub button{background:none;border:1px solid var(--line);color:var(--muted);border-radius:999px;font-size:12px;padding:4px 10px;min-height:30px;cursor:pointer}
       .ck-ub button:hover{color:var(--text);border-color:var(--accent-line)}
       .ck-prev{max-height:46vh;overflow:auto;margin-top:8px}
@@ -63,7 +63,7 @@ DS.plugin({
     }
     ctx.hook('beforeTool', async ({ name, args, thread }) => {
       const cp = thread && live.get(thread.id); if (!cp || !args) return;
-      const def = DS.agent.tool(name); const gate = def && def.gate || 'none'; if (gate === 'read' || gate === 'none') return;
+      const def = DS.agent.tool(name); const gate = DS.agent.gateOf(def, args); if (gate === 'read' || gate === 'none') return;
       for (const k of WRITE_KEYS) if (typeof args[k] === 'string') await snap(thread, cp, args[k]);
       if (Array.isArray(args.files)) for (const f of args.files) if (f && typeof f.path === 'string') await snap(thread, cp, f.path);
       commit(thread, cp);
@@ -177,7 +177,7 @@ DS.plugin({
         const bar = util.el('div', { class: 'ck-ub' }); const cp = cpForMsg(th, m);
         bar.innerHTML = (cp ? '<button data-a="rw" title="Rewind to before this message">⟲ Rewind</button>' : '') + '<button data-a="fk" title="Fork a new thread from here">↳ Fork</button>';
         bar.onclick = e => { const a = e.target.closest('button'); if (!a) return; if (a.dataset.a === 'rw') rewindSheet(th, cp); else fork(th, th.messages.indexOf(m)); };
-        n.appendChild(bar);
+        (n.querySelector('.uacts') || n).appendChild(bar); /* in the same row as Edit and Copy: shown on hover, tap or for the newest message */
       });
     }
     const deco = util.debounce ? util.debounce(decorate, 60) : decorate;

@@ -2,8 +2,9 @@
 /* ─────────────── UI primitives ─────────────── */
 const ui = DS.ui = {
   toast(msg, kind='', ms=2400){
-    const t = el('div', { class: 'toast ' + kind, role: kind === 'err' ? 'alert' : 'status' }); t.textContent = msg;
-    $('#toasts').appendChild(t); setTimeout(() => { t.style.transition = 'opacity .2s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 220); }, ms);
+    const box = $('#toasts'); for (const o of [...box.children]) if (o.textContent === String(msg) || (box.children.length > 2 && o === box.firstChild)) o.remove(); /* never a pile, never the same line twice */
+    const t = el('div', { class: 'toast ' + kind, role: kind === 'err' ? 'alert' : 'status' }); t.textContent = msg; t.onclick = () => t.remove();
+    box.appendChild(t); setTimeout(() => { t.style.transition = 'opacity .2s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 220); }, ms);
   },
   /* Bottom sheet / modal. Returns { el, body, close }. opts: { title, html|node, full, actions:[{label, primary, danger, onClick(close)}], onClose } */
   sheet(opts={}){

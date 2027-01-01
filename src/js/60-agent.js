@@ -80,8 +80,9 @@ const Agent = DS.agent = {
     }
     if (extra) out.push(...extra); return out;
   },
+  gateOf(def, args) { let g = def && def.gate; if (typeof g === 'function') { try { g = g(args || {}); } catch (_) { g = 'exec'; } } return g || 'none'; },
   toolDefs(phase) {
-    return this.tools().filter(t => phase !== 'plan' || READ_GATES.includes(t.gate || 'none') || t.readonly === true || t.name === 'update_plan').map(t => ({ name: t.name, description: t.description || '', parameters: t.parameters || { type: 'object', properties: {} } }));
+    return this.tools().filter(t => phase !== 'plan' || READ_GATES.includes(this.gateOf(t)) || t.readonly === true || t.name === 'update_plan').map(t => ({ name: t.name, description: t.description || '', parameters: t.parameters || { type: 'object', properties: {} } }));
   },
   PARALLEL: new Set(['spawn_subagent', 'agents_status', 'web_search', 'web_fetch', 'fetch_url', 'fs_read', 'fs_list', 'fs_search', 'fs_stat', 'tool_help', 'memory_search', 'brain_search']),
   parallelSafe(tc) { let n = tc.name; try { n = DS.toolkit.resolve(tc).name || n; } catch (_) {} const t = this.tool(n); return !!(t && (t.parallel === true || (t.parallel !== false && this.PARALLEL.has(n)))); },
@@ -100,7 +101,7 @@ const Agent = DS.agent = {
     const args = hk.args || tc.args || {}; part.args = args;
     const tctx = { thread, signal, msg, part, log: (l, m) => DS.kernel.log(l, 'tool:' + tc.name, m), update: () => DS.bus.emit('msg:update', { thread, msg }), fs: DS.fs };
     try {
-      const gate = def.gate || 'none';
+      const gate = this.gateOf(def, args); /* a tool may declare gate: args => 'net' | 'none' …, so each call asks only for what it does */
       if (gate !== 'none') {
         const detail = def.detail ? await def.detail(args, tctx) : { args };
         const g = await Guard.check(gate, detail, thread, tc.name);
@@ -130,7 +131,7 @@ const Agent = DS.agent = {
     for (const p of msg.parts) {
       const f = p.type === 'tool' && String((p.result && (p.result.entry || p.result.path)) || (p.args && p.args.path) || ''); if (!f) continue;
       if (p.name === 'app_inspect') dirty.delete(index(f));
-      else if (p.status === 'ok' && (p.name === 'app_create' || (/^fs_(write|edit)$/.test(p.name) && /\.html?$/i.test(f)))) { dirty.delete(index(f)); dirty.add(index(f)); }
+      else if (p.status === 'ok' && (p.name === 'app_create' || (/^fs_(write|edit|multi_edit)$/.test(p.name) && /\.html?$/i.test(f)))) { dirty.delete(index(f)); dirty.add(index(f)); }
     }
     const path = [...dirty].pop();
     if (!path) return null;
@@ -312,10 +313,17 @@ DS.coreTools = [
     async detail(a) { let before = ''; try { before = (await DS.fs.read(a.path)).content; } catch (_) {} return { path: DS.fs.norm(a.path), preview: { kind: 'diff', before, after: a.content } }; },
     async run(a, t) { const p = DS.fs.norm(a.path); let before = null; try { before = (await DS.fs.read(p)).content; } catch (_) {} Agent.recordChange(t.thread, p, before); const r = await DS.fs.write(p, a.content); return { path: p, bytes: r.bytes, created: before === null }; },
     summarize: (a, r) => (r.created ? 'created ' : 'wrote ') + r.path + ' · ' + DS.fmtBytes(r.bytes) },
-  { name: 'fs_edit', description: 'Replace an exact string in a file. `old` must match exactly once unless replace_all is true.', gate: 'write', parameters: { type: 'object', properties: { path: { type: 'string' }, old: { type: 'string' }, new: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['path', 'old', 'new'] },
-    async detail(a) { const f = await DS.fs.read(a.path); const n = a.replace_all ? f.content.split(a.old).join(a.new) : f.content.replace(a.old, () => a.new); return { path: f.path, preview: { kind: 'diff', before: f.content, after: n } }; },
-    async run(a, t) { const f = await DS.fs.read(a.path); const cnt = f.content.split(a.old).length - 1; if (!a.old) throw new Error('`old` is empty'); if (cnt === 0) throw new Error('`old` text not found in ' + f.path); if (cnt > 1 && !a.replace_all) throw new Error('`old` matches ' + cnt + ' places; add context or set replace_all'); Agent.recordChange(t.thread, f.path, f.content); const n = a.replace_all ? f.content.split(a.old).join(a.new) : f.content.replace(a.old, () => a.new); await DS.fs.write(f.path, n); return { path: f.path, replaced: cnt, delta: n.length - f.content.length }; },
+  { name: 'fs_edit', description: 'Replace a piece of text in a file. Copy `old` exactly from the file, with enough lines to be unique (or set replace_all). For several changes in one file use fs_multi_edit.', gate: 'write', parameters: { type: 'object', properties: { path: { type: 'string' }, old: { type: 'string' }, new: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['path', 'old', 'new'] },
+    async detail(a) { const f = await DS.fs.read(a.path); const n = DS.fs.patch(f.content, a.old, a.new, a.replace_all).text; return { path: f.path, preview: { kind: 'diff', before: f.content, after: n } }; },
+    async run(a, t) { const f = await DS.fs.read(a.path); let p; try { p = DS.fs.patch(f.content, a.old, a.new, a.replace_all); } catch (e) { throw new Error(e.message.replace('not found', 'not found in ' + f.path)); } Agent.recordChange(t.thread, f.path, f.content); await DS.fs.write(f.path, p.text); return Object.assign({ path: f.path, replaced: p.count, delta: p.text.length - f.content.length }, p.how === 'exact' ? {} : { note: 'matched ignoring ' + (p.how === 'indent' ? 'indentation' : 'trailing spaces') }); },
     summarize: (a, r) => 'edited ' + r.path + ' (' + r.replaced + '×)' },
+  { name: 'fs_multi_edit', description: 'Make several replacements in one file in one step, in order. All of them are applied, or none. Each edit: {old, new, replace_all?}.', gate: 'write', parameters: { type: 'object', properties: { path: { type: 'string' }, edits: { type: 'array', items: { type: 'object', properties: { old: { type: 'string' }, new: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['old', 'new'] } } }, required: ['path', 'edits'] },
+    _apply(text, edits) { if (!Array.isArray(edits) || !edits.length) throw new Error('`edits` is empty'); let n = 0; edits.forEach((e, i) => { try { const p = DS.fs.patch(text, e.old, e.new, e.replace_all); text = p.text; n += p.count; } catch (x) { throw new Error('edit ' + (i + 1) + ' of ' + edits.length + ': ' + x.message + '. Nothing was changed.'); } }); return { text, n }; },
+    async detail(a) { const f = await DS.fs.read(a.path); return { path: f.path, preview: { kind: 'diff', before: f.content, after: this._apply(f.content, a.edits).text } }; },
+    async run(a, t) { const f = await DS.fs.read(a.path); const r = this._apply(f.content, a.edits); Agent.recordChange(t.thread, f.path, f.content); await DS.fs.write(f.path, r.text); return { path: f.path, edits: a.edits.length, replaced: r.n, delta: r.text.length - f.content.length }; },
+    summarize: (a, r) => r.edits + ' edits in ' + r.path },
+  { name: 'fs_glob', description: 'Find files by name pattern, newest first. Examples: "*.html", "src/**/*.js", "**/test_*".', gate: 'read', parallel: true, parameters: { type: 'object', properties: { pattern: { type: 'string' }, dir: { type: 'string', description: 'start folder, default "/"' } }, required: ['pattern'] },
+    async run(a) { return DS.fs.glob(a.pattern, a.dir || '/'); }, summarize: (a, r) => r.total + ' file' + (r.total === 1 ? '' : 's') },
   { name: 'fs_delete', description: 'Delete a file or folder.', gate: 'write', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
     async detail(a) { let before = ''; try { before = (await DS.fs.read(a.path)).content; } catch (_) {} return { path: DS.fs.norm(a.path), preview: { kind: 'diff', before, after: '' } }; },
     async run(a, t) { const p = DS.fs.norm(a.path); let before = null; try { before = (await DS.fs.read(p)).content; } catch (_) {} if (before !== null) Agent.recordChange(t.thread, p, before); const n = await DS.fs.remove(p); return { path: p, removed: n }; },
@@ -348,31 +356,49 @@ DS.coreTools = [
 /* ═══════════ MCP client (HTTP JSON-RPC; stdio servers via the bridge) ═══════════ */
 DS.mcp = {
   servers: new Map(), /* name → {cfg, status, tools, err} */
-  async rpc(srv, method, params) {
-    const cfg = srv.cfg;
-    if (cfg.transport === 'stdio') return DS.bridge.call('mcp', { server: cfg.name, command: cfg.command, args: cfg.args || [], method, params }, { timeout: 60000 });
-    const headers = Object.assign({ 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, cfg.headers || {}); if (srv.session) headers['Mcp-Session-Id'] = srv.session;
-    const res = await fetch(cfg.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: uid('r'), method, params }) });
-    const sid = res.headers.get('Mcp-Session-Id'); if (sid) srv.session = sid; if (!res.ok) throw new Error('MCP HTTP ' + res.status);
-    const txt = await res.text(); let j; const ct = res.headers.get('content-type') || '';
-    if (ct.includes('event-stream')) { const lines = txt.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()); for (const l of lines) { try { const o = JSON.parse(l); if (o.result || o.error) j = o; } catch (_) {} } } else { try { j = JSON.parse(txt); } catch (_) {} }
-    if (!j) throw new Error('empty MCP response'); if (j.error) throw new Error(j.error.message || 'MCP error'); return j.result;
+  VERSION: '2025-06-18',
+  async rpc(srv, method, params, { signal, timeout = 60000, retried } = {}) {
+    const cfg = srv.cfg; const note = method.startsWith('notifications/');
+    if (cfg.transport === 'stdio') return DS.bridge.call('mcp', { server: cfg.name, command: cfg.command, args: cfg.args || [], method, params }, { timeout });
+    const headers = Object.assign({ 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, cfg.headers || {}); if (srv.session) headers['Mcp-Session-Id'] = srv.session; if (srv.protocol && method !== 'initialize') headers['MCP-Protocol-Version'] = srv.protocol;
+    const ac = new AbortController(); const stop = () => ac.abort(); let late = false; const tm = setTimeout(() => { late = true; ac.abort(); }, timeout); if (signal) { if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true }); }
+    const id = uid('r');
+    try {
+      const res = await fetch(cfg.url, { method: 'POST', headers, body: JSON.stringify(Object.assign({ jsonrpc: '2.0', method, params }, note ? {} : { id })), signal: ac.signal }); /* a notification has no id and gets no answer */
+      const sid = res.headers.get('Mcp-Session-Id'); if (sid) srv.session = sid;
+      if (res.status === 404 && srv.session && !retried && method !== 'initialize') { /* the server forgot this session: open a new one and ask again */ srv.session = ''; await this.hello(srv); return this.rpc(srv, method, params, { signal, timeout, retried: true }); }
+      if (!res.ok) { const e = new Error('MCP HTTP ' + res.status + (res.status === 401 || res.status === 403 ? ' (this server needs a token: add an Authorization header)' : '')); e.status = res.status; throw e; }
+      if (note || res.status === 202) return null; let j = null; const take = o => { if (o && (o.result !== undefined || o.error) && (o.id === id || o.id == null || !j)) { j = o; return o.id === id; } return false; };
+      if ((res.headers.get('content-type') || '').includes('event-stream') && res.body && res.body.getReader) { /* stop at the answer: some servers keep the stream open */
+        const rd = res.body.getReader(), dec = new TextDecoder(); let buf = '', data = ''; const line = l => { if (!l.trim()) { const d = data; data = ''; if (!d) return false; try { return take(JSON.parse(d)); } catch (_) { return false; } } if (l.startsWith('data:')) data += (data ? '\n' : '') + l.slice(5).replace(/^ /, ''); return false; }; let got = false;
+        while (!got) { const r = await rd.read(); buf += r.done ? dec.decode() : dec.decode(r.value, { stream: true }); const L = buf.split(/\r?\n/); buf = r.done ? '' : L.pop(); for (const l of L) if (line(l)) { got = true; break; } if (r.done) { line(''); break; } } rd.cancel().catch(() => {});
+      } else { const t = await res.text(); try { const o = JSON.parse(t); (Array.isArray(o) ? o : [o]).forEach(take); } catch (_) {} }
+      if (!j) throw new Error('empty MCP response'); if (j.error) throw new Error(j.error.message || 'MCP error'); return j.result;
+    } catch (e) { if (late) throw new Error('the MCP server did not answer within ' + Math.round(timeout / 1000) + ' s'); throw e; }
+    finally { clearTimeout(tm); if (signal) signal.removeEventListener('abort', stop); }
   },
+  async hello(srv) { const r = await this.rpc(srv, 'initialize', { protocolVersion: this.VERSION, capabilities: {}, clientInfo: { name: 'forge', version: DS.version } }, { timeout: 30000 }); srv.protocol = (r && r.protocolVersion) || ''; srv.caps = (r && r.capabilities) || {}; srv.about = (r && r.instructions) || ''; try { await this.rpc(srv, 'notifications/initialized', {}, { timeout: 10000 }); } catch (_) {} return r; },
+  async all(srv, method, key) { const out = []; let cursor; for (let i = 0; i < 20; i++) { const r = await this.rpc(srv, method, cursor ? { cursor } : {}); out.push(...((r && r[key]) || [])); cursor = r && r.nextCursor; if (!cursor) break; } return out; },
+  text: list => (list || []).map(c => c.text != null ? c.text : c.type === 'image' ? '[picture, ' + (c.mimeType || '') + ']' : c.type === 'resource_link' ? '[' + (c.name || 'resource') + ': ' + c.uri + ']' : c.resource ? (c.resource.text != null ? c.resource.text : '[binary ' + c.resource.uri + ']') : '').filter(Boolean).join('\n'),
   /* remove a server AND the tools it registered */
   disconnect(name) { const srv = this.servers.get(name); if (!srv) return false; (srv.disposers || []).forEach(d => { try { d(); } catch (_) {} }); this.servers.delete(name); DS.bus.emit('mcp:change'); return true; },
   async connect(cfg, ownerCtx) {
     if (this.servers.has(cfg.name)) this.disconnect(cfg.name);
     const srv = { cfg, status: 'connecting', tools: [], err: null, disposers: [] }; this.servers.set(cfg.name, srv); DS.bus.emit('mcp:change');
     try {
-      await this.rpc(srv, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'forge', version: DS.version } });
-      try { await this.rpc(srv, 'notifications/initialized', {}); } catch (_) {}
-      const r = await this.rpc(srv, 'tools/list', {}); srv.tools = (r && r.tools) || [];
+      await this.hello(srv); srv.tools = await this.all(srv, 'tools/list', 'tools');
       const safe = s => String(s).replace(/[^a-zA-Z0-9_]/g, '_');
       for (const t of srv.tools) {
         const name = 'mcp_' + safe(cfg.name) + '_' + safe(t.name);
         srv.disposers.push(ownerCtx.tool({ id: name, name, description: '[MCP ' + cfg.name + '] ' + (t.description || t.name), gate: 'net', parameters: t.inputSchema || { type: 'object', properties: {} }, detail: a => ({ args: a, path: cfg.name + ' · ' + t.name }),
-          async run(a) { const out = await DS.mcp.rpc(srv, 'tools/call', { name: t.name, arguments: a }); const txt = (out.content || []).map(c => c.text || '').join('\n'); if (out.isError) throw new Error(txt || 'tool error'); return txt || out; }, summarize: () => cfg.name }));
+          readonly: !!(t.annotations && t.annotations.readOnlyHint) || undefined,
+          async run(a, x) { const out = await DS.mcp.rpc(srv, 'tools/call', { name: t.name, arguments: a }, { signal: x && x.signal, timeout: (+cfg.timeout || 120) * 1000 }); const txt = DS.mcp.text(out.content) || (out.structuredContent ? JSON.stringify(out.structuredContent) : ''); if (out.isError) throw new Error(txt || 'tool error'); return txt || out; }, summarize: () => cfg.name }));
       }
+      /* resources become one read tool, prompts become slash commands */
+      if (srv.caps.resources) { try { srv.resources = await this.all(srv, 'resources/list', 'resources'); } catch (_) { srv.resources = []; }
+        if (srv.resources.length) { const name = 'mcp_' + safe(cfg.name) + '_resource'; srv.disposers.push(ownerCtx.tool({ id: name, name, description: '[MCP ' + cfg.name + '] Read one of its resources by uri. Available: ' + srv.resources.slice(0, 30).map(r => r.uri + (r.name ? ' (' + r.name + ')' : '')).join(', ').slice(0, 1200), gate: 'net', readonly: true, parameters: { type: 'object', properties: { uri: { type: 'string' } }, required: ['uri'] }, async run(a, x) { const r = await DS.mcp.rpc(srv, 'resources/read', { uri: a.uri }, { signal: x && x.signal }); return DS.mcp.text((r.contents || []).map(c => ({ resource: c }))); }, summarize: a => a.uri })); } }
+      if (srv.caps.prompts && ownerCtx.command) { try { srv.prompts = await this.all(srv, 'prompts/list', 'prompts'); } catch (_) { srv.prompts = []; }
+        for (const p of srv.prompts) { const need = (p.arguments || []).map(x => x.name); srv.disposers.push(ownerCtx.command({ name: (safe(cfg.name) + '-' + safe(p.name)).toLowerCase(), args: need.map(x => '[' + x + ']').join(' '), desc: (p.description || p.name) + ' · ' + cfg.name, async run(a, c) { const v = need.length > 1 ? a.split(/\s*\|\s*/) : [a]; const args = {}; need.forEach((n, i) => { if (v[i]) args[n] = v[i]; }); const r = await DS.mcp.rpc(srv, 'prompts/get', { name: p.name, arguments: args }); c.insert(DS.mcp.text((r.messages || []).map(m => m.content).flat())); } })); } }
       srv.status = 'ready';
     } catch (e) { srv.status = 'error'; srv.err = e.message; DS.kernel.log('error', 'mcp', cfg.name + ': ' + e.message); }
     DS.bus.emit('mcp:change'); return srv;

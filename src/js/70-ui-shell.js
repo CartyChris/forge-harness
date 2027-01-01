@@ -16,6 +16,7 @@ const UI = DS.shell = {
     DS.bus.on('contrib:change', e => mark(e.point)); DS.bus.on('plugin:change', () => mark('plugin'));
     for (const ev of ['thread:switch', 'thread:create', 'sidebar:refresh', 'workspace:switch', 'run:end', 'run:start']) DS.bus.on(ev, () => { this.renderSide(); this.renderHeader(); });
     DS.bus.on('bridge:status', () => { this.renderHeader(); this.renderStatus(); });
+    for (const ev of ['models:change', 'models:identity', 'gguf:change']) DS.bus.on(ev, () => { this.renderHeader(); const t = Store.activeThread(); if (DS.ready && (!t || !t.messages.length) && DS.threadView.inEl) DS.threadView.renderAll(); });
     DS.bus.on('mcp:change', () => this.renderStatus()); DS.bus.on('theme:set', () => this.applyTheme());
     setInterval(() => { if (document.hidden) return; this.renderStatus(); this.renderRail(); }, 2000);
     this.applyTheme(); this.bindKeys();
@@ -46,18 +47,25 @@ const UI = DS.shell = {
   },
   /* what answers right now when no live provider is set: same words in header, status bar and welcome */
   engine() { return DS.providers.pick().id === 'free-fallback' ? 'free fallback' : 'offline sim'; },
+  /* the model that will really answer the next message, in the words the person knows it by */
+  modelLabel(th) {
+    const s = Store.settings(); const short = m => String(m || '').replace(/^.*\//, '').replace(/:free$/, '') || 'auto'; const r = th && th.route; const id = s.forceSim ? 'sim' : (r && r.provider) || s.provider;
+    if (id === 'experts') return 'Experts team'; if (id === 'auto') return 'free models, automatic'; if (id === 'sim') return 'offline demo'; if (id === 'chrome_ai') return 'Gemini Nano, on device';
+    if (id === 'wllama') { try { const G = DS.service('forge.gguf'), L = Store.pluginData('forge.localai').get('settings', {}); const m = G && G.list().find(x => x.id === L.gguf); return (m ? m.name : short(L.gguf)) + ', on device'; } catch (_) { return 'on device'; } }
+    const p = DS.providers.pick(th); if (!p || p.id === 'sim' || p.id === 'free-fallback') return this.engine(); if (p.id === 'openai') return short((r && r.model) || DS.agent.model('executor')); return short(DS.agent.realModel(p, th)) || p.label || p.id;
+  },
   /* ---------- header ---------- */
   buildHeader() { this.renderHeader(); },
   renderHeader() {
     const h = $('#hdr'); const s = Store.settings(); const th = Store.activeThread(); const tier = Guard.tier(th); const run = DS.agent.isRunning(th); const mode = (th && th.mode) || s.mode;
     const bridge = DS.bridge.status === 'online';
     h.innerHTML = '<button class="icon-btn menu-btn" data-a="side" aria-label="Toggle sidebar" aria-controls="side">' + DS.icons.sidebar + '</button>' +
-      '<div class="grow"><div class="title">' + esc(this.current === 'thread' ? (th ? th.title : 'Forge') : ((this.views().find(v => v.id === this.current) || {}).title || 'Forge')) + '</div><div class="hsub">' + esc(Store.ws().name) + (DS.providers.isLive() ? ' · ' + esc(DS.agent.model('executor')) : ' · ' + this.engine()) + (run ? ' · <span style="color:var(--accent)">working…</span>' : '') + '</div></div>' +
+      '<div class="grow"><div class="title">' + esc(this.current === 'thread' ? (th ? th.title : 'Forge') : ((this.views().find(v => v.id === this.current) || {}).title || 'Forge')) + '</div><div class="hsub" data-a="model" role="button" tabindex="0" title="Change the model"><span class="hm">' + esc(this.modelLabel(th)) + '</span>' + DS.icons.chev + (Store.state.workspaces.length > 1 || Store.ws().name !== 'default' ? '<span class="hw">' + esc(Store.ws().name) + '</span>' : '') + (run ? '<span class="hr">working…</span>' : '') + '</div></div>' +
       '<button class="hchip" data-a="mode" title="Agent mode"><span class="muted">mode</span><b>' + esc(mode) + '</b></button>' +
-      '<button class="hchip" data-a="bridge" title="Local bridge"><span class="dot' + (bridge ? ' ok' : '') + '"></span></button>' +
+      '<button class="hchip hb" data-a="bridge" title="Local bridge: ' + (bridge ? 'connected' : DS.bridge.status === 'connecting' ? 'connecting' : 'not connected (optional)') + '" aria-label="Local bridge ' + (bridge ? 'connected' : 'not connected') + '"><span class="dot' + (bridge ? ' ok' : DS.bridge.status === 'connecting' ? ' warn' : ' off') + '"></span></button>' +
       '<button class="hchip" data-a="tier" title="Permission tier"><b style="color:var(--' + ({ ok: 'ok', acc: 'accent', warn: 'warn', err: 'danger' }[tier.tone]) + ')">' + esc(tier.label) + '</b></button>';
     h.onclick = e => { if (e.target.closest('.title') && this.current === 'thread') { const t = Store.activeThread(); if (t) ui.menu(DS.kernel.list('threadAction').map(a => ({ icon: a.icon, label: a.label, danger: a.id === 'delete', run: () => a.run(t) })), t.title); return; } const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
-      if (a === 'side') this.side(); else if (a === 'bridge') DS.views.bridgeSheet(); else if (a === 'tier') DS.views.tierSheet(); else if (a === 'mode') { const t = Store.activeThread() || Store.newThread(); const order = ['auto', 'plan', 'act']; t.mode = order[(order.indexOf(t.mode || s.mode) + 1) % 3]; s.mode = t.mode; Store.save(); this.renderHeader(); ui.toast('Mode: ' + t.mode + ' — ' + ({ auto: 'plans then acts', plan: 'plans, then waits for your approval', act: 'acts directly' }[t.mode]), 'ok'); } };
+      if (a === 'model') { const m = DS.service('forge.models'); if (m && m.openPicker) m.openPicker(); else this.show('settings'); } else if (a === 'side') this.side(); else if (a === 'bridge') DS.views.bridgeSheet(); else if (a === 'tier') DS.views.tierSheet(); else if (a === 'mode') { const t = Store.activeThread() || Store.newThread(); const order = ['auto', 'plan', 'act']; t.mode = order[(order.indexOf(t.mode || s.mode) + 1) % 3]; s.mode = t.mode; Store.save(); this.renderHeader(); ui.toast('Mode: ' + t.mode + ' — ' + ({ auto: 'plans then acts', plan: 'plans, then waits for your approval', act: 'acts directly' }[t.mode]), 'ok'); } };
   },
   /* ---------- sidebar: ONE system — overlay drawer (<900px) or collapsible column (>=900px) ---------- */
   buildSide() { this.renderSide(); },
@@ -117,9 +125,19 @@ const UI = DS.shell = {
     const set = new Set(shown); const topShown = g.top.slice(0, 2).concat(g.top.slice(2).filter(x => set.has(x)), g.views.filter(x => set.has(x)));
     const botShown = g.bottom.filter(b => b === settings || set.has(b));
     this._rail = new Map(); const btn = it => { this._rail.set(it.id, it); let on = false, bd = ''; try { on = !!(it.active && it.active()); } catch (_) {} try { bd = it.badge ? String(it.badge() || '') : ''; } catch (_) {} const ic = /^\s*</.test(it.icon || '') ? it.icon : DS.icon(it.icon || 'sparkle'); return '<button class="rb' + (on ? ' on' : '') + '" data-r="' + esc(it.id) + '" title="' + esc(it.label) + '" aria-label="' + esc(it.label) + (bd ? ' (' + esc(bd) + ')' : '') + '"' + (on ? ' aria-current="true"' : '') + (it.id === 'core:side' ? ' aria-controls="side" aria-expanded="' + (it.expanded ? 'true' : 'false') + '"' : '') + '>' + ic + (bd ? '<i class="bdg">' + esc(bd) + '</i>' : '') + '</button>'; };
-    if (more.length) { const mi = { id: 'core:more', icon: 'more', label: 'More', run: () => ui.menu(more.map(m => ({ icon: /^\s*</.test(m.icon || '') ? 'sparkle' : m.icon, label: m.label, run: () => m.run() })), 'More') }; topShown.push(mi); }
+    if (more.length) { const mi = { id: 'core:more', icon: 'more', label: 'More', run: () => this.launcher() }; topShown.push(mi); }
     const html = '<div class="rgrp top" role="group" aria-label="Navigation">' + topShown.map(btn).join('') + '</div>' + (forge.length ? '<div class="rgrp forge" role="group" aria-label="Forge actions">' + forge.map(btn).join('') + '</div>' : '') + '<div class="rsp"></div><div class="rgrp bottom" role="group" aria-label="App">' + botShown.map(btn).join('') + '</div>';
     if (html !== this._railHtml) { const fid = document.activeElement && r.contains(document.activeElement) ? document.activeElement.dataset.r : null; r.innerHTML = html; this._railHtml = html; this.rememberLook(); if (fid) { const f = r.querySelector('[data-r="' + fid + '"]'); if (f) f.focus(); } }
+  },
+  /* everything Forge can open, in one searchable grid */
+  launcher() {
+    const g = this.railItems(); const n = el('div', { class: 'lx' }, '<input class="inp" type="search" placeholder="Search" aria-label="Search everything" autocapitalize="off" autocomplete="off"><div class="lx-b"></div>'); const q = $('input', n), b = $('.lx-b', n); const sh = ui.sheet({ title: 'Everything in Forge', node: n });
+    const groups = [['Forge', g.forge.concat(g.top.slice(2))], ['Workspace', g.views], ['App', g.bottom]]; const cmds = DS.kernel.list('command');
+    const draw = () => { const w = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean); const hit = t => w.every(x => t.toLowerCase().includes(x)); b.innerHTML = ''; let first = null;
+      for (const [t, l] of groups) { const xs = l.filter(i => hit(i.label)); if (!xs.length) continue; b.appendChild(el('div', { class: 'sec-t' }, t)); const gr = el('div', { class: 'lx-g' }); xs.forEach(i => { let bd = ''; try { bd = i.badge ? String(i.badge() || '') : ''; } catch (_) {} const x = el('button', { type: 'button' }, (/^\s*</.test(i.icon || '') ? i.icon : DS.icon(i.icon || 'sparkle')) + '<span class="l"></span>' + (bd ? '<i class="bdg">' + esc(bd) + '</i>' : '')); $('.l', x).textContent = i.label.split(' — ')[0]; x.title = i.label; x.onclick = () => { sh.close(); i.run(); this.renderRail(); }; gr.appendChild(x); first = first || x; }); b.appendChild(gr); }
+      if (w.length) { const cs = cmds.filter(c => hit('/' + c.name + ' ' + (c.desc || ''))).slice(0, 12); if (cs.length) { b.appendChild(el('div', { class: 'sec-t' }, 'Commands')); const m = el('div', { class: 'menu' }); cs.forEach(c => { const x = el('button', { type: 'button' }, '<b class="mono"></b><span class="xs muted"></span>'); x.firstChild.textContent = '/' + c.name; x.lastChild.textContent = c.desc || ''; x.onclick = () => { sh.close(); this.show('thread'); const ta = DS.threadView.ta; ta.value = '/' + c.name + ' '; ta.dispatchEvent(new Event('input')); ta.focus(); }; m.appendChild(x); first = first || x; }); b.appendChild(m); } }
+      if (!first) b.innerHTML = '<div class="empty-v">Nothing matches.</div>'; this._lx = first; };
+    q.oninput = draw; q.onkeydown = e => { if (e.key === 'Enter' && this._lx) { e.preventDefault(); this._lx.click(); } }; draw(); if (!DS.isNarrow()) setTimeout(() => q.focus(), 60); return sh;
   },
   bindRail(r) {
     r._bound = true; const core = id => { const g = this.railItems(); return g.top.concat(g.bottom, g.views).find(x => x.id === id); };
@@ -128,36 +146,44 @@ const UI = DS.shell = {
       try { it.run(); } catch (err) { DS.kernel.log('error', it.__owner || 'rail', err.message); ui.toast(it.label + ' failed: ' + err.message, 'err'); } setTimeout(() => this.renderRail(), 0); });
   },
   renderSide() {
-    const s = $('#side'); const w = Store.ws(); const th = Store.threads().filter(t => !t.hidden); const act = Store.activeThread();
+    const s = $('#side'); const w = Store.ws(); const th = Store.threads().filter(t => !t.hidden); const act = Store.activeThread(); const oq = $('#side-q', s), typing = oq && document.activeElement === oq ? [oq.selectionStart, oq.selectionEnd] : null, top = ($('#side-body', s) || {}).scrollTop || 0;
     s.innerHTML = '<div class="side-h"><svg class="logo" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#141a23"/><path d="M14 44h36l-6-10H30l-4-8h-6z" fill="var(--accent)"/><rect x="20" y="46" width="24" height="5" rx="2" fill="#ff8a3d"/></svg><span class="brand grow">Forge</span><button class="icon-btn" data-a="new" aria-label="New thread">' + DS.icons.plusChat + '</button></div>' +
-      '<div style="padding:0 12px 6px"><button class="hchip" style="width:100%;justify-content:space-between" data-a="ws"><span class="mono">▣ ' + esc(w.name) + '</span><span class="muted">' + (w.backend.type === 'bridge' ? 'local' : 'browser') + ' ▾</span></button></div>' +
+      '<div style="padding:0 12px 6px"><button class="hchip" style="width:100%;justify-content:space-between" data-a="ws"><span class="mono">▣ ' + esc(w.name) + '</span><span class="muted">' + (w.backend.type === 'bridge' ? 'local' : 'browser') + ' ▾</span></button></div><div class="side-s"><input class="inp" id="side-q" type="search" placeholder="Search chats" aria-label="Search chats" autocapitalize="off" autocomplete="off"></div>' +
       '<div class="side-body" id="side-body"></div><div class="side-f"><span id="side-kernel"></span><span id="side-plugins"></span></div>';
     { const ic = document.querySelector('link[rel="icon"]'); const lg = s.querySelector('.side-h svg.logo'); if (ic && lg && /^data:image\/png/.test(ic.href)) { const im = document.createElement('img'); im.className = 'logo'; im.alt = ''; im.src = ic.href; im.style.borderRadius = '9px'; lg.replaceWith(im); } }
     const b = $('#side-body', s);
-    const nav = el('div', { class: 'side-sec' }, '<h4>Workspace</h4>');
-    for (const v of this.views()) { const bd = v.badge ? (() => { try { return v.badge(); } catch (_) { return ''; } })() : ''; const i = el('button', { class: 'nav-i' + (this.current === v.id ? ' on' : ''), 'data-v': v.id }, DS.icon(v.icon || 'sparkle') + '<span class="t">' + esc(v.title) + '</span>' + (bd ? '<span class="b">' + esc(bd) + '</span>' : '')); nav.appendChild(i); }
+    /* chats first: pinned, then by day; the newest few, the rest behind one tap or the search field */
+    const tl = el('div', { class: 'side-sec side-t' }); b.appendChild(tl); const q = $('#side-q', s); q.value = this._q || '';
+    const row = (t, sub) => { const r = el('div', { class: 'th-i' }, '<button class="nav-i' + (act && act.id === t.id && this.current === 'thread' ? ' on' : '') + '" data-t="' + esc(t.id) + '"><span class="t">' + (t.pinned ? '<i class="pin">' + DS.icon('pin') + '</i>' : '') + '<span></span></span><span class="b">' + (DS.agent.isRunning(t) ? '<i class="live"></i>' : t.paused ? 'waiting' : util.fmtAgo(t.updated).replace(' ago', '')) + '</span></button><button class="icon-btn x" data-tm="' + esc(t.id) + '" aria-label="Chat actions">' + DS.icons.more + '</button>'); $('.t>span', r).textContent = t.title; if (sub) { const u = el('span', { class: 'ts' }); u.textContent = sub; $('.t', r).appendChild(u); } tl.appendChild(r); };
+    const list = () => { tl.innerHTML = ''; const w = q.value.trim().toLowerCase();
+      if (w) { const hits = []; for (const t of th) { let sub = ''; if (!t.title.toLowerCase().includes(w)) { for (let i = t.messages.length - 1; i >= 0 && !sub; i--) { const m = t.messages[i]; const x = m.role === 'user' ? String(m.content || '') : (m.parts || []).filter(p => p.type === 'text').map(p => p.text).join(' '); const at = x.toLowerCase().indexOf(w); if (at >= 0) sub = (at > 24 ? '…' : '') + x.slice(Math.max(0, at - 24), at + 60).replace(/\s+/g, ' '); } if (!sub) continue; } hits.push([t, sub]); if (hits.length >= 50) break; } tl.appendChild(el('h4', {}, hits.length + (hits.length === 1 ? ' chat' : ' chats'))); hits.forEach(h => row(h[0], h[1])); return; }
+      if (!th.length) { tl.appendChild(el('h4', {}, 'Chats')); tl.appendChild(el('div', { class: 'muted sm', style: 'padding:6px 10px' }, 'No chats yet.')); return; }
+      const d0 = new Date(); d0.setHours(0, 0, 0, 0); const day = t => t.pinned ? 'Pinned' : t.updated >= +d0 ? 'Today' : t.updated >= d0 - 864e5 ? 'Yesterday' : t.updated >= d0 - 6 * 864e5 ? 'This week' : 'Older'; const ord = ['Pinned', 'Today', 'Yesterday', 'This week', 'Older'];
+      const sorted = th.slice().sort((x, y) => ord.indexOf(day(x)) - ord.indexOf(day(y)) || y.updated - x.updated); const LIM = this._allT ? 400 : 8; let cur = ''; sorted.slice(0, LIM).forEach(t => { const k = day(t); if (k !== cur) { cur = k; tl.appendChild(el('h4', {}, k)); } row(t); });
+      if (sorted.length > LIM) { const m = el('button', { class: 'nav-i side-all' }); m.textContent = 'All ' + sorted.length + ' chats'; m.onclick = e => { e.stopPropagation(); this._allT = true; list(); }; tl.appendChild(m); } };
+    list(); let st = 0; q.oninput = () => { this._q = q.value; clearTimeout(st); st = setTimeout(list, 120); }; q.onkeydown = e => { if (e.key === 'Escape' && q.value) { e.stopPropagation(); q.value = this._q = ''; list(); } };
+    const nav = el('div', { class: 'side-sec side-v' }, '<h4>Workspace</h4>'); const gr = el('div', { class: 'side-g' }); nav.appendChild(gr);
+    for (const v of this.views()) { const bd = v.badge ? (() => { try { return v.badge(); } catch (_) { return ''; } })() : ''; gr.appendChild(el('button', { class: 'nav-i' + (this.current === v.id ? ' on' : ''), 'data-v': v.id }, DS.icon(v.icon || 'sparkle') + '<span class="t">' + esc(v.title) + '</span>' + (bd ? '<span class="b">' + esc(bd) + '</span>' : ''))); }
     b.appendChild(nav);
-    const tl = el('div', { class: 'side-sec' }, '<h4>Threads</h4>');
-    if (!th.length) tl.appendChild(el('div', { class: 'muted sm', style: 'padding:6px 10px' }, 'No threads yet.'));
-    for (const t of th.slice(0, 60)) { const r = el('div', { class: 'th-i' }, '<button class="nav-i' + (act && act.id === t.id && this.current === 'thread' ? ' on' : '') + '" data-t="' + t.id + '"><span class="t">' + esc(t.title) + '</span><span class="b">' + (DS.agent.isRunning(t) ? '●' : util.fmtAgo(t.updated).replace(' ago', '')) + '</span></button><button class="icon-btn x" data-del="' + t.id + '" aria-label="Delete thread">' + DS.icons.x + '</button>'); tl.appendChild(r); }
-    b.appendChild(tl);
     for (const sec of DS.kernel.list('sidebarSection')) { const box = el('div', { class: 'side-sec' }, sec.title ? '<h4>' + esc(sec.title) + '</h4>' : ''); const body = el('div'); box.appendChild(body); b.appendChild(box); try { sec.render(body); } catch (e) { body.textContent = 'section failed: ' + e.message; } }
     s.onclick = async e => {
-      const a = e.target.closest('[data-a]'), v = e.target.closest('[data-v]'), t = e.target.closest('[data-t]'), d = e.target.closest('[data-del]');
-      if (d) { e.stopPropagation(); const th2 = Store.threads().find(x => x.id === d.dataset.del); if (th2 && DS.agent.isRunning(th2)) DS.agent.stop(th2); if (await ui.confirm('Delete this thread?', 'Delete')) Store.removeThread(d.dataset.del); return; }
+      const a = e.target.closest('[data-a]'), v = e.target.closest('[data-v]'), t = e.target.closest('[data-t]'), tm = e.target.closest('[data-tm]');
+if (tm) { e.stopPropagation(); const t2 = Store.threads().find(x => x.id === tm.dataset.tm); if (!t2) return; const own = new Set(['rename', 'export', 'delete', 'ck-fork-thread']); ui.menu([{ icon: 'pin', label: t2.pinned ? 'Unpin' : 'Pin to the top', run: () => { t2.pinned = !t2.pinned || undefined; Store.save(); this.renderSide(); } }].concat(DS.kernel.list('threadAction').filter(x => own.has(x.id)).map(x => ({ icon: x.icon, label: x.label, danger: x.id === 'delete', run: async () => { if (x.id === 'delete') { if (await ui.confirm('Delete this thread?', 'Delete')) { if (DS.agent.isRunning(t2)) DS.agent.stop(t2); Store.removeThread(t2.id); } return; } await x.run(t2); this.renderSide(); } }))), t2.title); return; }
       if (t) { Store.setActive(t.dataset.t); this.show('thread'); this.closeDrawer(); return; }
       if (v) { this.show(v.dataset.v); this.closeDrawer(); return; }
       if (a && a.dataset.a === 'new') { Store.newThread(); this.show('thread'); this.closeDrawer(); }
       if (a && a.dataset.a === 'ws') DS.views.workspaceSheet();
     };
-    this.renderSideFoot();
+    this.renderSideFoot(); if (top) b.scrollTop = top; if (typing) { q.focus({ preventScroll: true }); try { q.setSelectionRange(...typing); } catch (_) {} }
   },
   renderSideFoot() { const k = $('#side-kernel'), p = $('#side-plugins'); if (!k) return; const errs = DS.kernel.all().filter(x => x.state === 'error').length; k.textContent = 'kernel ' + (errs ? errs + ' error' + (errs > 1 ? 's' : '') : 'ok'); k.style.color = errs ? 'var(--danger)' : ''; p.textContent = DS.kernel.activeCount() + ' plugins'; },
   /* ---------- nav (desktop tabs + mobile bottom nav) ---------- */
   renderNav() {
     this.renderRail(); const vs = this.views(); const tabs = $('#tabs'); tabs.innerHTML = vs.map(v => '<button class="tab' + (this.current === v.id ? ' on' : '') + '" data-v="' + v.id + '">' + DS.icon(v.icon || 'sparkle') + esc(v.title) + '</button>').join('');
     tabs.onclick = e => { const b = e.target.closest('[data-v]'); if (b) this.show(b.dataset.v); };
-    const bn = $('#bnav'); const main = vs.slice(0, 4), more = vs.slice(4); const cur = vs.find(v => v.id === this.current);
+    const bn = $('#bnav'); document.documentElement.dataset.nav = Store.settings().phoneNav === 'bottom' ? 'bottom' : 'rail';
+    if (Store.settings().phoneNav === 'bottom') { const it = [['side', 'sidebar', 'Chats'], ['v:thread', 'plusChat', 'Chat'], ['v:' + (this.current !== 'thread' && this.current !== 'settings' ? this.current : this._lastV || (vs[1] || {}).id), null, null], ['more', 'more', 'More'], ['v:settings', 'gear', 'Settings']]; if (this.current !== 'thread' && this.current !== 'settings') this._lastV = this.current; bn.innerHTML = it.map(([k, ic, lb]) => { const v = vs.find(x => 'v:' + x.id === k); return v || ic ? '<button data-b="' + esc(k) + '" class="' + (k === 'v:' + this.current ? 'on' : '') + '">' + DS.icon(ic || v.icon || 'sparkle') + '<span>' + esc(lb || v.title) + '</span></button>' : ''; }).join(''); bn.onclick = e => { const b = e.target.closest('[data-b]'); if (!b) return; const k = b.dataset.b; if (k === 'side') this.side(); else if (k === 'more') this.launcher(); else { this.closeDrawer(); this.show(k.slice(2)); } }; return; }
+    const main = vs.slice(0, 4), more = vs.slice(4); const cur = vs.find(v => v.id === this.current);
     if (cur && !main.includes(cur) && more.includes(cur)) { main[3] = cur; more.splice(more.indexOf(cur), 1, vs[3]); }
     bn.innerHTML = main.map(v => { const bd = v.badge ? (() => { try { return v.badge(); } catch (_) { return ''; } })() : ''; return '<button class="' + (this.current === v.id ? 'on' : '') + '" data-v="' + v.id + '">' + DS.icon(v.icon || 'sparkle') + '<span>' + esc(v.title) + '</span>' + (bd ? '<i class="bdg">' + esc(bd) + '</i>' : '') + '</button>'; }).join('') + (more.length ? '<button data-more>' + DS.icon('more') + '<span>More</span></button>' : '');
     bn.onclick = e => { const b = e.target.closest('[data-v]'); if (b) return this.show(b.dataset.v); if (e.target.closest('[data-more]')) ui.menu(more.map(v => ({ icon: v.icon, label: v.title, run: () => this.show(v.id) })), 'More views'); };

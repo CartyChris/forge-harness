@@ -13,8 +13,9 @@ DS.toolkit = (() => {
   const ALIASES = {
     readfile: 'fs_read', read: 'fs_read', cat: 'fs_read', openfile: 'fs_read', viewfile: 'fs_read',
     writefile: 'fs_write', write: 'fs_write', createfile: 'fs_write', savefile: 'fs_write', newfile: 'fs_write',
+    multiedit: 'fs_multi_edit', multieditfile: 'fs_multi_edit', editmany: 'fs_multi_edit', glob: 'fs_glob', findfiles: 'fs_glob', filesearch: 'fs_glob',
     editfile: 'fs_edit', edit: 'fs_edit', replace: 'fs_edit', strreplace: 'fs_edit', strreplaceeditor: 'fs_edit', applypatch: 'fs_edit', patch: 'fs_edit',
-    listfiles: 'fs_list', ls: 'fs_list', listdir: 'fs_list', listdirectory: 'fs_list', glob: 'fs_list',
+    listfiles: 'fs_list', ls: 'fs_list', listdir: 'fs_list', listdirectory: 'fs_list',
     deletefile: 'fs_delete', rm: 'fs_delete', grep: 'fs_search', searchfiles: 'fs_search', findinfiles: 'fs_search',
     movefile: 'fs_move', mv: 'fs_move', rename: 'fs_move', copyfile: 'fs_copy', cp: 'fs_copy',
     bash: 'shell_run', shell: 'shell_run', runcommand: 'shell_run', exec: 'shell_run', terminal: 'shell_run', runshell: 'shell_run', executecommand: 'shell_run',
@@ -81,7 +82,7 @@ DS.toolkit = (() => {
       else if (ty === 'object') { if (typeof v === 'string') { const j = DS.safeJSON(v); if (j && typeof j === 'object' && !j.__parseError) { out[k] = j; fixes.push(k + ' parsed'); } } }
       if (p.enum && !p.enum.includes(out[k])) { const hit = p.enum.find(e => norm(e) === norm(out[k])); if (hit !== undefined) { out[k] = hit; fixes.push(k + ' enum case'); } else errors.push('“' + k + '” must be one of ' + p.enum.map(e => JSON.stringify(e)).join(', ')); }
     }
-    for (const r of (sch.required || [])) if (out[r] === undefined || out[r] === null || out[r] === '') errors.push('missing required “' + r + '”' + (props[r] && props[r].description ? ' (' + String(props[r].description).slice(0, 80) + ')' : ''));
+    for (const r of (sch.required || [])) if (out[r] === undefined || out[r] === null || (out[r] === '' && !/^(new|content|new_string|text)$/.test(r))) errors.push('missing required “' + r + '”' + (props[r] && props[r].description ? ' (' + String(props[r].description).slice(0, 80) + ')' : ''));
     return { args: out, errors, fixes };
   }
   function example(t) {
@@ -93,11 +94,12 @@ DS.toolkit = (() => {
   function help(name) {
     const t = byName(name) || (matchName(name) && byName(matchName(name).name));
     if (!t) return { error: 'no tool “' + name + '”', closest: suggestions(name) };
-    return { name: t.name, signature: signature(t), description: t.description, parameters: t.parameters, gate: t.gate || 'none', example_call: JSON.parse(example(t)) };
+    return { name: t.name, signature: signature(t), description: t.description, parameters: t.parameters, gate: DS.agent.gateOf(t), example_call: JSON.parse(example(t)) };
   }
   /* ---------- scoping: which tools to offer for this request ---------- */
   const GROUPS = [
-    { id: 'core', always: true, test: n => /^(fs_(list|read|write|edit|search|delete|move|copy|stat)|shell_run|update_plan|ask_user|use_skill|tool_help|run_js|run_py|app_create|app_preview|web_fetch|web_search|ide_open)$/.test(n) },
+    { id: 'core', always: true, test: n => /^(fs_(list|read|write|edit|multi_edit|glob|search|delete|move|copy|stat)|shell_run|update_plan|ask_user|use_skill|tool_help|run_js|run_py|app_create|app_preview|web_fetch|web_search|ide_open)$/.test(n) },
+    { id: 'mcp', always: true, test: n => /^mcp_/.test(n) }, /* servers the person connected on purpose */
     { id: 'web', re: /\b(https?:|www\.|web|browse|browser|site|url|link|page|search|look ?up|google|news|online|internet|wiki|hacker ?news|github|article|read (this|the)|open )/i, test: n => /^(computer_|cloud_fetch|cloud_status)/.test(n) },
     { id: 'media', re: /\b(image|picture|photo|draw|art|paint|logo|icon|video|clip|animation|audio|sound|music|song|voice|speech|tts|render|generative|wallpaper)/i, test: n => /^(generate_image|render_video|generate_audio|genart_create)$/.test(n) },
     { id: 'memory', re: /\b(remember|memory|memories|recall|forget|learn(ed)?|brain|notes? about me|insight|reflect)/i, test: n => /^(brain_|memory_)/.test(n) },
@@ -110,14 +112,14 @@ DS.toolkit = (() => {
     const recent = new Set(); const ms = (thread && thread.messages) || []; let userText = String(text || '');
     for (let i = ms.length - 1, seen = 0; i >= 0 && seen < 6; i--, seen++) { const m = ms[i]; if (m.role === 'user') userText += '\n' + (m.content || ''); for (const p of (m.parts || [])) if (p.type === 'tool') recent.add(p.name); }
     const on = new Set(GROUPS.filter(g => g.always || (g.re && g.re.test(userText))).map(g => g.id));
-    const keep = defs.filter(d => { if (recent.has(d.name) || userText.includes(d.name)) return true; const g = GROUPS.find(g => g.test(d.name)); return g ? on.has(g.id) : on.size > 1 || /\b(tool|all tools)\b/i.test(userText); });
+    const keep = defs.filter(d => { if (recent.has(d.name) || userText.includes(d.name)) return true; const g = GROUPS.find(g => g.test(d.name)); return g ? on.has(g.id) : [...on].some(id => !GROUPS.find(x => x.id === id).always) || /\b(tool|all tools)\b/i.test(userText); });
     return { defs: keep, hidden: defs.length - keep.length };
   }
   /* ---------- the quick-reference guide every model sees ---------- */
   function guide(defs, opts = {}) {
     const names = new Set(defs.map(d => d.name)); const has = n => names.has(n);
     const lines = ['## Tools — quick reference (use these exact names)'];
-    const pick = [['Files', ['fs_list', 'fs_read', 'fs_write', 'fs_edit', 'fs_search']], ['Run', ['run_js', 'run_py', 'shell_run']], ['Apps & preview', ['app_create', 'app_preview', 'ide_open']], ['Web', ['web_search', 'web_fetch', 'computer_open', 'computer_read']], ['Media', ['generate_image', 'genart_create']], ['Work', ['update_plan', 'ask_user', 'use_skill', 'delegate', 'spawn_subagent']]];
+    const pick = [['Files', ['fs_list', 'fs_read', 'fs_write', 'fs_edit', 'fs_multi_edit', 'fs_glob', 'fs_search']], ['Run', ['run_js', 'run_py', 'shell_run']], ['Apps & preview', ['app_create', 'app_preview', 'ide_open']], ['Web', ['web_search', 'web_fetch', 'computer_open', 'computer_read']], ['Media', ['generate_image', 'genart_create']], ['Work', ['update_plan', 'ask_user', 'use_skill', 'delegate', 'spawn_subagent']]];
     for (const [g, ns] of pick) { const xs = ns.filter(has); if (xs.length) lines.push('- ' + g + ': ' + xs.map(n => signature(defs.find(d => d.name === n))).join(' · ')); }
     lines.push('Rules: call a tool by its exact name with a JSON object of arguments (never wrap it in another tool such as "tool_call"); required arguments have no "?"; one step at a time — read results before the next call; to build a web app or game use app_create with the COMPLETE html; for files use fs_write (new) or fs_edit (change). Unsure about a tool? call tool_help {"name":"…"} (or {} for the full list).' + (opts.hidden ? ' More tools exist for other tasks (' + opts.hidden + ' hidden) — ask tool_help to see them.' : ''));
     return lines.join('\n');

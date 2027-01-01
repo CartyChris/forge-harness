@@ -3,7 +3,7 @@
 (use('sample') / use('downloads')): default provider inside an artifact, prompt-mode tool calls run through the agent loop,
 streaming via onText, tiers per role, not_granted handled honestly, downloads routed through the capability,
 and outside an artifact nothing changes. usage: t_claude_artifact.py <abs html>"""
-import sys, os, asyncio
+import json, sys, os, asyncio
 from playwright.async_api import async_playwright
 fails = []
 def check(n, c, i=''):
@@ -111,7 +111,7 @@ async def main():
         r = await q([{'code': 'rate_limited', 'reason': 'usage_limit'}, {'text': 'never'}], 'say it')
         check('own usage limit is not retried', len(r['calls']) == 1, r)
         r = await q([{'partial': 'Some visible words here ' * 2, 'code': 'upstream_error'}, {'text': 'never'}], 'say it')
-        check('no retry once text was shown', len(r['calls']) == 1, r)
+        check('once text was shown, only the rest is asked for', len(r['calls']) == 2 and r['text'].startswith('Some visible words here') and 'Continue exactly' in json.dumps(r['calls'][1]), r)
         r = await q([{'code': 'upstream_error'}, {'text': 'never'}], 'say it', pre="setTimeout(() => DS.agent.stop(t), 300)")
         check('stop during the backoff ends at once', len(r['calls']) == 1 and r['aborted'] and r['ms'] < 850, r)
         PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
