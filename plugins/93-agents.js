@@ -16,7 +16,7 @@ DS.plugin({
     };
     const NO_CHILD = new Set(['spawn_subagent', 'agents_wait', 'agents_status', 'delegate', 'ask_user']);
     const ALWAYS = new Set(['tool_help', 'update_plan', 'use_skill']);
-    const TIME_BUDGET = 5 * 60 * 1000;
+    const budgetMs = () => Math.max(0.02, Math.min(120, +ctx.data.get('minutes', 5) || 5)) * 60000; /* working time per subagent; waiting for a quota or for your approval does not count */
     const groupOf = name => {
       const n = String(name || '');
       if (/^(fs_|repo_map|file_|zip_|read_|search_files)/.test(n)) return 'files';
@@ -98,10 +98,10 @@ DS.plugin({
         try {
           if (j.status !== 'queued') return result(j);
           j.status = 'running'; j.started = Date.now(); child.agent.status = 'running'; child.agent.started = j.started; emit(j);
-          j.timer = setTimeout(() => stop(j.id, 'timeout'), TIME_BUDGET);
+          let used = 0, t1 = Date.now(); const lim = budgetMs(); j.timer = setInterval(() => { const n = Date.now(); if (!child.paused && !(DS.guard._openThread === child)) used += n - t1; t1 = n; if (used >= lim) stop(j.id, 'timeout'); }, Math.min(1000, lim / 4));
           let msg = null;
           try { msg = await DS.agent.run(child, task, { mode: 'act' }); } catch (e) { j.error = e.message || String(e); }
-          clearTimeout(j.timer);
+          clearInterval(j.timer);
           const m = msg || child.messages.filter(x => x.role === 'assistant').pop();
           const parts = (m && m.parts) || [];
           j.answer = parts.filter(p => p.type === 'text').map(p => p.text).join('\n').trim();
@@ -113,7 +113,7 @@ DS.plugin({
           /* surface the child's file changes in the parent so they can be reviewed / reverted there */
           if (parent && j.files_changed.length) { parent.changes = parent.changes || {}; for (const p of j.files_changed) if (!(p in parent.changes)) parent.changes[p] = child.changes[p]; DS.bus.emit('changes:update', parent); }
         } finally {
-          clearTimeout(j.timer); j.ended = Date.now(); release();
+          clearInterval(j.timer); j.ended = Date.now(); release();
           if (tctx && tctx.signal) tctx.signal.removeEventListener('abort', onAbort);
           Object.assign(child.agent, { status: j.status, ended: j.ended, steps: j.steps, provider: j.provider, model: j.model, answer: String(j.answer || '').slice(0, 2000) });
           simTasks.delete(task); DS.store.save(); emit(j);
@@ -257,7 +257,7 @@ DS.plugin({
           '<textarea data-k="prompt" placeholder="System prompt add-on" aria-label="Prompt add-on">' + esc(r.prompt || '') + '</textarea><div class="ag-t" data-out></div></div>';
       }
       h += '<div class="ag-row"><input data-new placeholder="New role name (e.g. Designer)" aria-label="New role name"><button class="btn" data-add>Add role</button></div>' +
-        '<div class="ag-row"><label class="ag-t">Max parallel subagents <input type="number" min="1" max="8" data-conc value="' + concurrency() + '"></label></div>';
+        '<div class="ag-row"><label class="ag-t">Max parallel subagents <input type="number" min="1" max="8" data-conc value="' + concurrency() + '"></label><label class="ag-t">Minutes each may work <input type="number" min="1" max="120" data-min value="' + (+ctx.data.get('minutes', 5) || 5) + '"></label></div>';
       el.innerHTML = h;
       el.querySelectorAll('.ag-r').forEach(box => {
         const id = box.dataset.role;
@@ -269,6 +269,7 @@ DS.plugin({
         const d = box.querySelector('[data-del]'); if (d) d.onclick = () => { removeRole(id); renderRoles(el); };
       });
       el.querySelector('[data-add]').onclick = () => { const n = el.querySelector('[data-new]').value.trim(); if (!n) return; setRole(n, { label: n, tools: ['files'], maxSteps: 6 }); renderRoles(el); };
+      el.querySelector('[data-min]').onchange = e => { ctx.data.set('minutes', Math.max(1, Math.min(120, parseFloat(e.target.value) || 5))); };
       el.querySelector('[data-conc]').onchange = e => { ctx.data.set('concurrency', Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 3))); };
     }
     ctx.settings({ id: 'agents', title: 'Agents · roles & models', order: 45, render(el) { el.classList.add('ag'); renderRoles(el); } });
