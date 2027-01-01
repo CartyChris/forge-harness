@@ -8,25 +8,41 @@ const UI = DS.shell = {
     this.buildHeader(); this.buildSide(); this.renderNav(); this.renderStatus(); this.bindDrawer(); this.renderVolatile();
     DS.bus.on('store:volatile', () => this.renderVolatile());
     const k = DS.kernel;
-    DS.bus.on('contrib:change', e => { if (e.point === 'view') { this.pruneViews(); this.renderNav(); } if (e.point === 'railAction') this.renderRail(); if (e.point === 'theme') this.applyTheme(); if (e.point === 'statusItem') this.renderStatus(); if (e.point === 'sidebarSection') this.renderSide(); if (e.point === 'shortcut') this.bindKeys(); });
-    DS.bus.on('plugin:change', () => { this.renderSideFoot(); this.renderRail(); });
+    /* a burst of contributions (a plugin switching on adds dozens) is drawn once, at the end of the burst */
+    const due = new Set(); const draw = () => { const d = [...due]; due.clear(); const has = x => d.includes(x);
+      if (has('view')) { this.pruneViews(); this.renderNav(); } else if (has('railAction') || has('plugin')) this.renderRail();
+      if (has('theme')) this.applyTheme(); if (has('statusItem')) this.renderStatus(); if (has('sidebarSection')) this.renderSide(); else if (has('plugin')) this.renderSideFoot(); if (has('shortcut')) this.bindKeys(); };
+    const mark = k => { if (DS._loading) return; if (!due.size) queueMicrotask(draw); due.add(k); };
+    DS.bus.on('contrib:change', e => mark(e.point)); DS.bus.on('plugin:change', () => mark('plugin'));
     for (const ev of ['thread:switch', 'thread:create', 'sidebar:refresh', 'workspace:switch', 'run:end', 'run:start']) DS.bus.on(ev, () => { this.renderSide(); this.renderHeader(); });
     DS.bus.on('bridge:status', () => { this.renderHeader(); this.renderStatus(); });
     DS.bus.on('mcp:change', () => this.renderStatus()); DS.bus.on('theme:set', () => this.applyTheme());
-    setInterval(() => { this.renderStatus(); this.renderRail(); }, 2000);
+    setInterval(() => { if (document.hidden) return; this.renderStatus(); this.renderRail(); }, 2000);
     this.applyTheme(); this.bindKeys();
     /* views size themselves by the space they get (sidebar open or not), not by the window */
     if (window.ResizeObserver) new ResizeObserver(e => { const w = e[0].contentRect.width; $('#views').dataset.w = w < 700 ? 'sm' : 'lg'; }).observe($('#views'));
     window.visualViewport && visualViewport.addEventListener('resize', () => { const kb = Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop); document.documentElement.style.setProperty('--kb', kb > 80 ? kb + 'px' : '0px'); });
     this.show('thread');
   },
+  /* every plugin is in: draw what they added once, keep what the person was doing */
+  pluginsReady() {
+    this.pruneViews(); this.applyTheme(); this.renderNav(); this.renderStatus(); this.renderSide(); this.renderHeader(); this.bindKeys();
+    const T = DS.threadView; if (T.inEl) { T.renderPills(); T.renderAll(); }
+  },
+  /* the look of the last session, kept small in localStorage and applied by shell.html before the first paint (no flash of the default theme) */
+  rememberLook() {
+    if (DS._loading) return; clearTimeout(this._look); this._look = setTimeout(() => { try { const r = document.documentElement; const o = { theme: r.dataset.theme, scheme: r.style.colorScheme, vars: this.themeVars.map(k => [k, r.style.getPropertyValue(k)]), fs: r.style.getPropertyValue('--fs'), rail: DS.isNarrow() ? 'n' : 'w', railHtml: this._railHtml || '', h: innerHeight }; localStorage.setItem('ds-forge:look', JSON.stringify(o)); } catch (_) {} }, 400);
+  },
   /* ---------- themes ---------- */
   applyTheme() {
-    const s = Store.settings(); const themes = DS.kernel.list('theme'); const t = themes.find(x => x.id === s.theme) || themes[0]; const root = document.documentElement;
+    const s = Store.settings(); const themes = DS.kernel.list('theme'); let t = themes.find(x => x.id === s.theme); const root = document.documentElement;
+    if (!t && DS._loading && DS._look) { this.themeVars = DS._look.vars.map(v => v[0]); return; } /* its plugin is not in yet: keep the remembered look */
+    t = t || themes[0];
     this.themeVars.forEach(v => root.style.removeProperty(v)); this.themeVars = [];
     if (!t) return; root.dataset.theme = t.id; root.style.colorScheme = t.dark === false ? 'light' : 'dark';
     for (const [k, v] of Object.entries(t.vars || {})) { root.style.setProperty(k, v); this.themeVars.push(k); }
     root.style.setProperty('--fs', s.fontScale || 1); const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = (t.vars && t.vars['--bg']) || '#0a0c10';
+    this.rememberLook();
   },
   /* what answers right now when no live provider is set: same words in header, status bar and welcome */
   engine() { return DS.providers.pick().id === 'free-fallback' ? 'free fallback' : 'offline sim'; },
@@ -86,7 +102,10 @@ const UI = DS.shell = {
     return { top, forge: grp('forge'), bottom, views, isWide };
   },
   renderRail() {
-    const r = $('#rail'); if (!r) return; const g = this.railItems(); const SLOT = 48;
+    const r = $('#rail'); if (!r) return;
+    if (!r._bound) this.bindRail(r);
+    if (DS._loading && DS._look && DS._look.railHtml && DS._look.rail === (DS.isNarrow() ? 'n' : 'w') && Math.abs(DS._look.h - innerHeight) < 60) { if (this._railHtml !== DS._look.railHtml) r.innerHTML = this._railHtml = DS._look.railHtml; return; } /* last session's rail until the plugins are in */
+    const g = this.railItems(); const SLOT = 48;
     const cs = getComputedStyle(r); const H = r.clientHeight - parseFloat(cs.paddingTop || 0) - parseFloat(cs.paddingBottom || 0) - (g.forge.length ? 14 : 0) - 8;
     let forge = g.forge, spill = []; let must = g.top.slice(0, 2).concat(forge); let settings = g.bottom.find(b => /settings/.test(b.id)) || g.bottom[g.bottom.length - 1];
     let cap = Math.max(4, Math.floor((H + 4) / SLOT)); const tight = must.length + 2 > cap; r.classList.toggle('tight', tight);
@@ -100,8 +119,13 @@ const UI = DS.shell = {
     this._rail = new Map(); const btn = it => { this._rail.set(it.id, it); let on = false, bd = ''; try { on = !!(it.active && it.active()); } catch (_) {} try { bd = it.badge ? String(it.badge() || '') : ''; } catch (_) {} const ic = /^\s*</.test(it.icon || '') ? it.icon : DS.icon(it.icon || 'sparkle'); return '<button class="rb' + (on ? ' on' : '') + '" data-r="' + esc(it.id) + '" title="' + esc(it.label) + '" aria-label="' + esc(it.label) + (bd ? ' (' + esc(bd) + ')' : '') + '"' + (on ? ' aria-current="true"' : '') + (it.id === 'core:side' ? ' aria-controls="side" aria-expanded="' + (it.expanded ? 'true' : 'false') + '"' : '') + '>' + ic + (bd ? '<i class="bdg">' + esc(bd) + '</i>' : '') + '</button>'; };
     if (more.length) { const mi = { id: 'core:more', icon: 'more', label: 'More', run: () => ui.menu(more.map(m => ({ icon: /^\s*</.test(m.icon || '') ? 'sparkle' : m.icon, label: m.label, run: () => m.run() })), 'More') }; topShown.push(mi); }
     const html = '<div class="rgrp top" role="group" aria-label="Navigation">' + topShown.map(btn).join('') + '</div>' + (forge.length ? '<div class="rgrp forge" role="group" aria-label="Forge actions">' + forge.map(btn).join('') + '</div>' : '') + '<div class="rsp"></div><div class="rgrp bottom" role="group" aria-label="App">' + botShown.map(btn).join('') + '</div>';
-    if (html !== this._railHtml) { const fid = document.activeElement && r.contains(document.activeElement) ? document.activeElement.dataset.r : null; r.innerHTML = html; this._railHtml = html; if (fid) { const f = r.querySelector('[data-r="' + fid + '"]'); if (f) f.focus(); } }
-    if (!r._bound) { r._bound = true; r.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (!b) return; const it = this._rail.get(b.dataset.r); if (!it) return; try { it.run(); } catch (err) { DS.kernel.log('error', it.__owner || 'rail', err.message); ui.toast(it.label + ' failed: ' + err.message, 'err'); } setTimeout(() => this.renderRail(), 0); }); }
+    if (html !== this._railHtml) { const fid = document.activeElement && r.contains(document.activeElement) ? document.activeElement.dataset.r : null; r.innerHTML = html; this._railHtml = html; this.rememberLook(); if (fid) { const f = r.querySelector('[data-r="' + fid + '"]'); if (f) f.focus(); } }
+  },
+  bindRail(r) {
+    r._bound = true; const core = id => { const g = this.railItems(); return g.top.concat(g.bottom, g.views).find(x => x.id === id); };
+    r.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (!b) return; const id = b.dataset.r; const it = (this._rail && this._rail.get(id)) || (DS._loading && core(id));
+      if (!it) { if (DS._loading) { b.classList.add('wait'); DS.whenReady.then(() => { const n = r.querySelector('[data-r="' + CSS.escape(id) + '"]'); if (n) n.click(); }); } return; } /* tapped before its plugin arrived: runs as soon as it does */
+      try { it.run(); } catch (err) { DS.kernel.log('error', it.__owner || 'rail', err.message); ui.toast(it.label + ' failed: ' + err.message, 'err'); } setTimeout(() => this.renderRail(), 0); });
   },
   renderSide() {
     const s = $('#side'); const w = Store.ws(); const th = Store.threads().filter(t => !t.hidden); const act = Store.activeThread();

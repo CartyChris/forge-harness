@@ -128,7 +128,7 @@ class Kernel {
     const rec = {
       name: def.name, title: def.title || def.name, description: def.description || '', version: def.version || '0.1.0',
       author: def.author || '', tags: def.tags || [], permissions: def.permissions || [], requires: def.requires || [],
-      apply: def.apply, dispose: def.dispose, origin: meta.origin || (DS.booted ? 'runtime' : 'builtin'),
+      apply: def.apply, dispose: def.dispose, origin: meta.origin || (DS.booted && !DS._loading ? 'runtime' : 'builtin'),
       source: meta.source || null, url: meta.url || null, parent: meta.parent || null, locked: !!def.locked,
       disposers: [], provided: [], state: 'loading', error: null, ctx: null, loadedAt: now()
     };
@@ -142,7 +142,7 @@ class Kernel {
     rec.state = 'loading'; rec.error = null; rec.ctx = this.makeCtx(rec);
     try {
       const run = rec.apply ? rec.apply(rec.ctx, DS) : null;
-      const ret = await Promise.race([Promise.resolve(run), new Promise((_, rej) => setTimeout(() => rej(new Error('apply() timed out after 12s')), 12000))]);
+      let ret = run; if (run && typeof run.then === 'function') { let tm; try { ret = await Promise.race([run, new Promise((_, rej) => { tm = setTimeout(() => rej(new Error('apply() timed out after 12s')), 12000); })]); } finally { clearTimeout(tm); } }
       if (typeof ret === 'function') rec.disposers.push(ret);
       rec.state = 'active'; this.log('info', rec.name, 'activated');
     } catch (e) {
@@ -170,7 +170,7 @@ DS.service = n => kernel.service(n); DS.bus = kernel.bus; DS.on = (e, f) => kern
 
 /* ---- plugin declaration: DS.plugin({...}) works for bundled files and live code alike ---- */
 DS._queue = [];
-DS.plugin = def => { if (DS.booted) return kernel.register(def); DS._queue.push(def); return def; };
+DS.plugin = def => { if (DS.booted && !DS._loading) return kernel.register(def); DS._queue.push(def); return def; };
 
 /* ═══════════ userland plugins: ANY source can become a plugin ═══════════
    Three accepted source formats:

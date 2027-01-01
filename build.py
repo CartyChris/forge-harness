@@ -3,12 +3,15 @@
    python3 build.py                 full build
    python3 build.py --only a,b      core + only these plugin stems → dist/test-<a>.html
    python3 build.py --package       also refresh vercel/public/index.html + vercel/bridge and zip vercel/ → dist/forge-vercel.zip
-   python3 build.py --stamp X       use X as the build stamp (default: now, UTC)"""
-import os, re, sys, glob, zipfile, shutil, datetime
+   python3 build.py --plain         keep every plugin as readable <script> text (bigger file, slower start; for debugging)
+   python3 build.py --stamp X       use X as the build stamp (default: now, UTC)
+By default the plugins are packed: gzip + base64 in one inert tag that src/js/80-boot.js unpacks after the chat is on screen.
+The unpacked scripts are byte-identical to the --plain ones, so the IDE's Forge source view and stack traces do not change."""
+import os, re, sys, glob, gzip, json, base64, zipfile, shutil, datetime
 ROOT = os.path.dirname(os.path.abspath(__file__))
 rd = lambda p: open(p, encoding='utf-8').read()
 args = sys.argv[1:]
-only = None
+only = None; plain = '--plain' in args
 if '--only' in args: only = [x.strip() for x in args[args.index('--only') + 1].split(',') if x.strip()]
 stamp = args[args.index('--stamp') + 1] if '--stamp' in args else datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M')
 
@@ -17,13 +20,18 @@ core_js = ''.join('\n\n/* ═══ %s ═══ */\n' % os.path.basename(f) + r
 core_js = re.sub(r"(const DS = window\.DS = \{ version: '[^']*', build: ')[^']*'", lambda m: m.group(1) + stamp + "'", core_js, count=1)
 plugs = sorted(glob.glob(os.path.join(ROOT, 'plugins/*.js')))
 if only is not None: plugs = [p for p in plugs if os.path.basename(p)[:-3] in only or any(os.path.basename(p).startswith(o) for o in only)]
-def wrap(f):
+def body(f):
     stem = os.path.basename(f)[:-3]
-    return ('<script>\n/* ═══ plugin: %s ═══ */\ntry{\n%s\n}catch(e){console.error("[plugin file %s] load failed",e);window.__pluginLoadErrors=(window.__pluginLoadErrors||[]);'
-            'window.__pluginLoadErrors.push({file:"%s",error:String(e&&e.message)});}\n//# sourceURL=forge/plugins/%s.js\n\n</script>\n') % (stem, esc_script(rd(f)), stem, stem, stem)
+    return ('/* ═══ plugin: %s ═══ */\ntry{\n%s\n}catch(e){console.error("[plugin file %s] load failed",e);window.__pluginLoadErrors=(window.__pluginLoadErrors||[]);'
+            'window.__pluginLoadErrors.push({file:"%s",error:String(e&&e.message)});}\n//# sourceURL=forge/plugins/%s.js\n\n') % (stem, esc_script(rd(f)), stem, stem, stem)
+def wrap(f): return '<script>\n' + body(f) + '</script>\n'
+def pack(fs):
+    """one inert tag: base64(gzip(JSON [[stem, script text], …])); mtime=0 keeps builds reproducible"""
+    raw = json.dumps([[os.path.basename(f)[:-3], '\n' + body(f)] for f in fs], ensure_ascii=False, separators=(',', ':')).encode()
+    return '<script id="forge-pack" type="application/x-forge-pack" data-n="%d" data-bytes="%d">%s</script>\n' % (len(fs), len(raw), base64.b64encode(gzip.compress(raw, 9, mtime=0)).decode())
 out = rd(os.path.join(ROOT, 'src/shell.html'))
 out = out.replace('/*@@CORE_JS@@*/', esc_script(core_js) + '//# sourceURL=forge/core.js\n\n', 1)
-out = out.replace('<!--@@PLUGINS@@-->\n', ''.join(wrap(f) for f in plugs), 1)
+out = out.replace('<!--@@PLUGINS@@-->\n', ''.join(wrap(f) for f in plugs) if plain or not plugs else pack(plugs), 1)
 out = out.replace('/*@@BRIDGE_NODE@@*/', esc_script(rd(os.path.join(ROOT, 'bridge/dsh-bridge.js'))), 1)
 out = out.replace('/*@@BRIDGE_PYTHON@@*/', esc_script(rd(os.path.join(ROOT, 'bridge/dsh_bridge.py'))), 1)
 assert '@@' not in re.sub(r'<script id="bridge-[\s\S]*?</script>', '', out).split('<!--')[0] or True

@@ -24,7 +24,7 @@ const TV = DS.threadView = {
     b.on('run:end', () => this.flushUpdates());
     b.on('run:start', ({ thread }) => { if (thread === Store.activeThread()) { this.renderAll(); this.syncSend(); } });
     b.on('run:end', ({ thread }) => { if (thread === Store.activeThread()) { this.renderAll(); this.syncSend(); } });
-    b.on('plan:update', ({ }) => this.renderPlan()); b.on('contrib:change', e => { if (['composerPill', 'composerAction', 'suggestion'].includes(e.point)) { this.renderPills(); if (e.point === 'suggestion') this.renderAll(); } });
+    b.on('plan:update', ({ }) => this.renderPlan()); { let pills = false, all = false; b.on('contrib:change', e => { if (DS._loading || !['composerPill', 'composerAction', 'suggestion'].includes(e.point)) return; if (!pills) queueMicrotask(() => { const a = all; pills = all = false; this.renderPills(); if (a) { const th = Store.activeThread(); if (!th || !th.messages.length) this.renderAll(); } }); pills = true; if (e.point === 'suggestion') all = true; }); }
     this.renderAll();
   },
   onShow() { this.renderAll(); setTimeout(() => { const th = Store.activeThread(); if (!th || !th.messages.length) this.msgsEl.scrollTop = 0; else if (this.stick) this.scroll(true); }, 30); },
@@ -198,6 +198,7 @@ const TV = DS.threadView = {
   async submit(textOverride) {
     const th0 = Store.activeThread(); if (th0 && DS.agent.isRunning(th0)) return;
     const text = (textOverride != null ? textOverride : this.ta.value).trim(); if (!text && !this.ctx.length) return;
+    if (!DS.ready) { if (this._early) return; this._early = true; this.sendBtn.classList.add('wait'); await DS.whenReady; this._early = false; this.sendBtn.classList.remove('wait'); } /* sent while plugins are still arriving: waits for them, then goes out */
     const th = th0 || Store.newThread(); this.acClose();
     const cm = text.match(/^\/(\S+)\s*([\s\S]*)$/);
     if (cm) { const cmd = DS.kernel.list('command').find(c => c.name === cm[1]); if (cmd) { if (textOverride == null) { this.ta.value = ''; this.ta.style.height = 'auto'; } this.syncSend(); try { await cmd.run(cm[2], this.cctx()); } catch (e) { ui.toast('/' + cmd.name + ' failed: ' + e.message, 'err'); DS.kernel.log('error', cmd.__owner || 'command', e.message); } return; } }

@@ -73,11 +73,17 @@ const Store = DS.store = {
       this.state.meta.migrated = n; this.state.meta.first = false;
     } catch (e) { console.warn('legacy migration failed', e); }
   },
-  save() { clearTimeout(this._t); this._t = setTimeout(() => this.flush(), 300); },
+  /* a marker that outlives a crash during start-up (kept apart from the state, so starting never rewrites every thread) */
+  async bootMark(on) { const k = 'booting'; try { if (on === undefined) return !!(await this.backend.get(k)); if (on) await this.backend.set(k, now()); else await this.backend.del(k); } catch (_) {} return false; },
+  /* saving copies the whole state, so big workspaces save less often: at most ~5% of the time goes into it */
+  save() { const due = this._t ? this._due : (this._due = now() + Math.min(4000, Math.max(300, (this._cost || 0) * 20))); if (!this._t) this._t = setTimeout(() => this.flush(), Math.max(0, due - now())); },
   async flush() {
     clearTimeout(this._t); this._t = null; if (!this.state || !this.backend) return;
     try {
-      await this.backend.set('state', JSON.parse(JSON.stringify(this.state)));
+      const t0 = performance.now(); const plain = () => this.backend.set('state', JSON.parse(JSON.stringify(this.state)));
+      /* IndexedDB copies the state itself (synchronously, inside put); only values it cannot copy take the slower JSON route */
+      const write = this.backend === IDB && !this._json ? IDB.set('state', this.state).catch(e => { if (e && e.name !== 'DataCloneError') throw e; this._json = true; return plain(); }) : plain();
+      this._cost = performance.now() - t0; await write;
       for (const id of [...this._dirty]) { this._dirty.delete(id); await this.backend.set('files:' + id, this.files[id] || {}); }
     } catch (e) { if (this.backend !== MEM) { this.backend = MEM; this.kind = 'memory'; this.volatile = true; DS.bus && DS.bus.emit('store:volatile'); return this.flush(); } if (!this._warned) { this._warned = true; DS.ui && DS.ui.toast('Could not save (storage full?)', 'err'); } }
   },
