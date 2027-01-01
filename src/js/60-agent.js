@@ -159,7 +159,7 @@ const Agent = DS.agent = {
       if (!opts.silentUser) thread.messages.push(um);
       msg = { id: uid('m'), role: 'assistant', parts: [], api: [], ts: now(), meta: { startedAt: now(), model: '', provider: '' } }; thread.messages.push(msg);
     }
-    const rec = { ac, msg, queue: [], wake: null }; this.active.set(thread.id, rec); thread.updated = now();
+    const rec = { ac, msg, queue: [], wake: null }; this.active.set(thread.id, rec); thread.updated = now(); rec.free = DS.sync.hold(thread.id);
     const emit = () => DS.bus.emit('msg:update', { thread, msg });
     DS.bus.emit('run:start', { thread, msg }); Store.save();
     const mode = opts.mode || thread.mode || s.mode; const phase0 = mode === 'plan' ? 'plan' : 'act'; let phase = phase0; let stoppedForPlan = false;
@@ -176,7 +176,7 @@ const Agent = DS.agent = {
       const long = E.marathon() && phase0 !== 'plan' && !thread.hidden; const maxSteps = () => (s.maxSteps || 14) * (long ? 12 : 1);
       let steps = 0, errorStreak = 0, verifyRounds = 0, canCompact = true, live = opts.resume ? 1 : 0, broke = 0, soft = 0, shrink = 0, waited = 0, nudges = 0, fitNote = false; const seen = [];
       while (steps++ < maxSteps()) {
-        takeQueue();
+        takeQueue(); thread.updated = now();
         const profId = phase === 'plan' ? 'planner' : 'executor'; const provider = DS.providers.pick(thread);
         const route = thread.route && thread.route.provider === provider.id ? thread.route : null; let model = provider.id === 'sim' ? 'sim' : (route && route.model) || this.model(profId);
         const realModel = () => this.realModel(provider, thread) || model;
@@ -189,6 +189,8 @@ const Agent = DS.agent = {
         msg.meta.model = model; msg.meta.provider = provider.id;
         const pre = { messages, tools: defs, model, thread }; await DS.kernel.hooks('beforeModel', pre); if (provider.id !== 'sim' && pre.model) model = pre.model; msg.meta.model = model;
         let out = pre.messages || messages; if (limit) { const f = E.fit(out, Math.max(5000, limit - toolSize)); out = f.messages; if (f.cut > 2000 && !fitNote) { fitNote = true; DS.kernel.log('info', 'endure', 'shortened old output by ' + f.cut + ' characters to fit ' + model); } }
+        /* a model that can see also gets a look at the app it just checked (this request only, not kept in the history) */
+        if (out.length && out[out.length - 1].role === 'tool' && provider.id !== 'sim' && s.showFrames !== false) { try { const C = DS.service('forge.providers.core'), ob = DS.service('forge.observe'); const p = msg.parts.filter(x => x.type === 'tool' && x.status === 'ok' && x.name === 'app_inspect').pop(); if (p && p !== rec.framed && ob && ob.lastFrame && C && C.sees && C.spec(provider.id) && C.sees(provider.id, realModel()) === true) { rec.framed = p; const path = (p.result && (p.result.entry || p.result.path)) || (p.args && p.args.path) || ''; const f = await ob.lastFrame(path); if (f && f.img) out = out.concat([{ role: 'user', content: '[FORGE] This is a screenshot of the running app ' + path + '. Judge it visually: layout, contrast, clipping, blank areas. Fix what is wrong, then finish.', images: [{ type: 'image', id: 'frame', name: 'screenshot', url: f.img }] }]); } } catch (e) { DS.kernel.log('info', 'agent', 'no screenshot for the model: ' + e.message); } }
         let curText = null, got = '', think = false;
         const onDelta = d => {
           if (d.reasoning && s.showReasoning !== false) { think = true; lastPart('reasoning').text += d.reasoning; }
@@ -274,7 +276,7 @@ const Agent = DS.agent = {
     } finally {
       msg.parts = msg.parts.filter(p => !((p.type === 'text' || p.type === 'reasoning') && !p.text.trim()) && !(p.type === 'wait' && p.kind === 'drop'));
       for (const a of msg.api) if (a.native) delete a.native; /* only useful inside the run, and large */
-      msg.meta.endedAt = now(); this.active.delete(thread.id); thread.updated = now(); delete thread.paused; rec.left = rec.queue.splice(0); for (const q of rec.left) q.part.unused = true;
+      msg.meta.endedAt = now(); this.active.delete(thread.id); rec.free(); thread.updated = now(); delete thread.paused; rec.left = rec.queue.splice(0); for (const q of rec.left) q.part.unused = true;
       await DS.kernel.hooks('run:end', { thread, msg });
       DS.bus.emit('run:end', { thread, msg, left: rec.left }); DS.bus.emit('sidebar:refresh'); Store.save(); await Store.flush();
     }
@@ -288,10 +290,11 @@ const Agent = DS.agent = {
   /* say something while the agent works: it is read before the next step */
   steer(thread, text, ctx) { const r = this.active.get(thread.id); if (!r || !text) return false; const part = { type: 'steer', text, ts: now() }; r.msg.parts.push(part); r.queue.push({ text, ctx, part }); if (r.wake && thread.paused && thread.paused.kind !== 'quota') r.wake(); DS.bus.emit('msg:update', { thread, msg: r.msg }); return true; },
   /* runs cut off by a closed tab or a crash: mark them, and pick up the ones that were only waiting for quota */
-  recover() {
+  async recover() {
+    const busy = await DS.sync.busy();
     for (const list of Object.values(Store.state.threads)) for (const t of list) {
-      const m = t.messages[t.messages.length - 1]; const p = t.paused; if (p) delete t.paused;
-      if (!m || m.role !== 'assistant' || !m.meta || m.meta.endedAt || this.active.has(t.id)) continue;
+      const m = t.messages[t.messages.length - 1]; const p = t.paused; if (busy.has(t.id)) continue; if (p) delete t.paused;
+      if (!m || m.role !== 'assistant' || !m.meta || m.meta.endedAt || this.active.has(t.id) || busy.has(t.id)) continue;
       m.meta.endedAt = Math.max(m.ts || 0, t.updated || 0) || now(); m.meta.interrupted = true; (m.parts || []).forEach(x => { if (x.type === 'tool' && (x.status === 'running' || x.status === 'pending')) x.status = 'aborted'; if (x.type === 'wait' && !x.done) x.done = now(); });
       if (p && p.kind === 'quota' && !t.hidden && DS.endure.on()) { const go = () => { if (Store.threads().includes(t) && this.canResume(t) && m === t.messages[t.messages.length - 1]) this.resume(t).catch(() => {}); }; setTimeout(go, Math.min(2147483000, Math.max(1500, p.until - now()))); m.meta.resumeAt = Math.max(now() + 1500, p.until); }
     }

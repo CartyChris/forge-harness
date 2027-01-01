@@ -90,8 +90,8 @@ const UI = DS.shell = {
   },
   renderVolatile() {
     const old = $('#volatile'); if (!Store.volatile) { if (old) old.remove(); return; } if (old || this._volDismissed) return;
-    const n = el('div', { id: 'volatile', role: 'status' }, '<span class="grow" title="This browser blocks IndexedDB and localStorage. Forge keeps working in memory; export before closing.">⚠ <b>Storage is volatile</b> · in-memory only</span><button class="btn sm" data-x="exp">Export</button><button class="icon-btn" data-x="close" aria-label="Dismiss storage notice">' + DS.icons.x + '</button>');
-    n.onclick = e => { const b = e.target.closest('[data-x]'); if (!b) return; if (b.dataset.x === 'close') { this._volDismissed = true; n.remove(); } else util.download('forge-backup.json', JSON.stringify({ state: Object.assign({}, Store.state, { settings: Object.assign({}, Store.state.settings, { apiKey: '', bridgeToken: '' }) }), files: Store.files }, null, 1), 'application/json'); };
+    const n = el('div', { id: 'volatile', role: 'status' }, '<span class="grow" title="This browser blocks IndexedDB and localStorage. Forge keeps working in memory; export before closing.">⚠ <b>Storage is volatile</b> · in-memory only</span>' + (Store._lost ? '<button class="btn sm" data-x="again">Try again</button>' : '') + '<button class="btn sm" data-x="exp">Export</button><button class="icon-btn" data-x="close" aria-label="Dismiss storage notice">' + DS.icons.x + '</button>');
+    n.onclick = e => { const b = e.target.closest('[data-x]'); if (!b) return; if (b.dataset.x === 'close') { this._volDismissed = true; n.remove(); } else if (b.dataset.x === 'again') { b.disabled = true; Store.rescue().then(ok => { b.disabled = false; ui.toast(ok ? 'Storage works again. Everything is saved.' : 'Still not available', ok ? 'ok' : 'warn'); }); } else Store.exportData().then(d => util.download('forge-backup.json', JSON.stringify(d, null, 1), 'application/json')); };
     const col = $('#col'); col.insertBefore(n, $('#body'));
   },
   /* ---------- left rail (always visible) ---------- */

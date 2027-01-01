@@ -32,6 +32,19 @@ setting, service and saved-data key before and after, and exits 1 when one is mi
 - A tool may declare `gate: args => …` and ask per call.
 - MCP client: protocol headers, paging, lost sessions, time limits, Stop, resources as a tool, server prompts as slash commands.
 
+## Nothing gets lost
+- Two open tabs no longer overwrite each other: a save first merges newer chats, files and settings from the other tab (`src/js/21-sync.js`). Deletions are kept, a running chat is never touched.
+- When iOS drops the storage connection in the background, it is opened again and the save repeated. If storage really fails, the notice has **Try again**.
+- Backups hold the pictures too. Keys and tokens are left out of both export buttons. **Reset all data** also removes stored .gguf files and the engine.
+
+## While it works
+- The screen stays awake during long tasks, the tab title shows working / done / needs you, and a notification is available (Settings › While it works).
+- A provider's other free models join the route after every first pick, because quotas are usually counted per model.
+- A model that can see pictures gets one of the canvas app it just checked (Settings).
+- A helper's time limit can be set (Agents) and no longer counts waiting for quota or for your approval.
+- Cost view: list prices for four OpenAI GPT-6 models are filled in, as read on 2027-01-01. Change them if yours differ.
+- The local bridge (Node and Python) and a stdio MCP server are now tested for real: `tests/t_bridge.py`.
+
 ## Not verified here
 - No live API was called: provider replies in the tests are mocked from the published formats.
 - No physical iPhone. CDN addresses were not reachable from the build machine; the wllama package itself was run for real from npm.

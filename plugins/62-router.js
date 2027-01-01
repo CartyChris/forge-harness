@@ -55,7 +55,9 @@ DS.plugin({
       const keyed = cat.filter(x => hasKey(x.provider) && (x.free || x.freeTier || x.provider === 'deepseek')); bestModels(keyed, () => true).sort((a, b) => pr(a.provider) - pr(b.provider)).forEach(add);
       bestModels(cat.filter(x => (x.keyless || x.keyOptional) && x.route === 'direct'), () => true).sort((a, b) => pr(a.provider) - pr(b.provider)).forEach(add);
       if (gw) cat.filter(x => x.keyless && x.free && x.route !== 'direct' && x.route !== 'local').sort((a, b) => rank(a.route) - rank(b.route)).forEach(add);
-      return byHealth(out).slice(0, 10);
+      /* quotas are usually counted per model: when a provider's first pick runs out, its other models often still answer. They come after every first pick. */
+      const more = []; for (const o of out) { if (!hasKey(o.provider) || o.provider === 'claude_artifact') continue; const L = keyed.filter(x => x.provider === o.provider && x.id !== o.model && !/embed|whisper|tts|guard|image|audio|moderation/i.test(x.id)); const f = L.filter(x => FREE_ID.test(x.id)); (f.length ? f : L).slice(0, 2).forEach(x => more.push({ provider: x.provider, model: x.id, route: x.route || '', extra: true })); }
+      return byHealth(out).slice(0, 10).concat(byHealth(more).slice(0, 8));
     }
     const custom = () => { const c = ctx.data.get('chain', null); return Array.isArray(c) && c.length ? c : null; };
     const chain = () => custom() || defaultChain();

@@ -24,6 +24,8 @@ Forge is a single-file, plugin-first AI agent harness. It must run from iOS Safa
 
 **How a start works now** (src/js/80-boot.js): core and shell draw first, plugins are unpacked and run in slices. `DS.whenReady` resolves when all are in; `DS._loading` is true until then.
 
+**Storage** (src/js/21-sync.js): every save is one IndexedDB transaction that first merges what another tab saved. Change saved data through `DS.store` / `ctx.data.set` and bump `thread.updated`, or the other tab may win.
+
 **Next priorities**
 1. Try it on a real iPhone (Safari, file:// and the deployed copy): typing, drawer, pictures from the camera, a .gguf under 1 GB.
 2. Verify the live endpoints with real keys: OpenRouter, OpenAI Responses (`gpt-6.2-sol`), Groq, Gemini, DeepSeek, OrcaRouter, Pollinations, past.dev, GitHub (Superagent, private repos), CDN loads (three.js, Monaco, wllama, wllama-compat for Safari).

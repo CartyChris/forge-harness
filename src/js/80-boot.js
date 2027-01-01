@@ -67,7 +67,7 @@ DS.boot = async function () {
   DS._loading = false;
   (window.__pluginLoadErrors || []).forEach(e => DS.kernel.log('error', 'boot', 'plugin file ' + e.file + ': ' + e.error));
   await DS.plugins.loadUser(safe);
-  DS.agent.recover();
+  await DS.agent.recover();
   DS.shell.pluginsReady();
   await Store.bootMark(false); Store.state.meta.first = false; Store.save();
   window.addEventListener('beforeunload', () => Store.flushSync()); window.addEventListener('pagehide', () => Store.flushSync()); document.addEventListener('visibilitychange', () => { if (document.hidden) Store.flush(); });
