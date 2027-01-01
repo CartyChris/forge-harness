@@ -173,13 +173,14 @@ DS.plugin({
       }
       if (DS.agent.isRunning(th)) return;
       inEl.querySelectorAll('.turn.user').forEach(n => {
-        if (n.querySelector('.ck-ub')) return; const m = th.messages.find(x => x.id === n.getAttribute('data-id')); if (!m) return;
+        if (n.querySelector('.ck-ub') || (n._fill && !n._acts)) return; const m = th.messages.find(x => x.id === n.getAttribute('data-id')); if (!m) return;
         const bar = util.el('div', { class: 'ck-ub' }); const cp = cpForMsg(th, m);
         bar.innerHTML = (cp ? '<button data-a="rw" title="Rewind to before this message">⟲ Rewind</button>' : '') + '<button data-a="fk" title="Fork a new thread from here">↳ Fork</button>';
         bar.onclick = e => { const a = e.target.closest('button'); if (!a) return; if (a.dataset.a === 'rw') rewindSheet(th, cp); else fork(th, th.messages.indexOf(m)); };
         (n.querySelector('.uacts') || n).appendChild(bar); /* in the same row as Edit and Copy: shown on hover, tap or for the newest message */
       });
     }
+    ctx.on('msg:acts', () => decorate());
     const deco = util.debounce ? util.debounce(decorate, 60) : decorate;
     ctx.effect(() => {
       let mo = null; const hook = () => { const inEl = document.getElementById('msgs-in'); if (!inEl) return false; mo = new MutationObserver(() => deco()); mo.observe(inEl, { childList: true }); deco(); return true; };

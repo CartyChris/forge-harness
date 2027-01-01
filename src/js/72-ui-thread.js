@@ -63,11 +63,15 @@ const TV = DS.threadView = {
     const pics = (m.attachments || []).filter(a => a && a.type === 'image');
     n.innerHTML = (m.ctx ? '<div class="ctxline">+ context attached</div>' : '') + (pics.length ? '<div class="upics"></div>' : '') + '<div class="bubble"></div><div class="uacts"></div>'; const bub = $('.bubble', n); bub.textContent = m.content; if (pics.length && m.content === '(see attached pictures)') bub.remove();
     pics.forEach(a => { const b = el('button', { type: 'button', 'aria-label': 'Open ' + a.name }); const im = new Image(); im.src = a.thumb || a.url || ''; im.alt = a.name; im.loading = 'lazy'; if (a.w) { im.width = a.w; im.height = a.h; } b.appendChild(im); b.onclick = () => DS.images.open(a); $('.upics', n).appendChild(b); });
+    /* the buttons are built when first needed (hover, tap, newest message or several versions), so a long chat stays light */
+    const fill = () => { if (n._acts) return; n._acts = 1; this.userActs(n, m, th); DS.bus.emit('msg:acts', { thread: th, msg: m, node: $('.uacts', n) }); }; n._fill = fill;
+    if ((m.vers && m.vers.length > 1) || th.messages.length - th.messages.indexOf(m) <= 2) fill(); n.addEventListener('pointerenter', fill); const bub2 = $('.bubble', n); if (bub2) { bub2.tabIndex = 0; bub2.addEventListener('focus', fill); bub2.onclick = () => { fill(); if (String(getSelection()).length) return; n.classList.toggle('show'); }; }
+  },
+  userActs(n, m, th) {
     const acts = $('.uacts', n); const V = m.vers; const btn = (ic, label, fn, off) => { const b = el('button', { type: 'button', title: label, 'aria-label': label }, DS.icons[ic]); b.disabled = !!off; b.onclick = e => { e.stopPropagation(); fn(); }; acts.appendChild(b); return b; };
     const idle = () => !DS.agent.isRunning(th) || (ui.toast('Wait until this run ends', 'warn'), false);
     btn('copy', 'Copy message', () => util.copy(m.content)); btn('edit', 'Edit and send again', () => { if (idle()) this.editUser(n, m, th); });
     if (V && V.length > 1) { const i = m.ver || 0; btn('chev', 'Earlier version', () => { if (idle()) this.showVersion(th, m, i - 1); }, i < 1).classList.add('vl'); acts.appendChild(el('span', { class: 'vn' }, (i + 1) + '/' + V.length)); btn('chev', 'Later version', () => { if (idle()) this.showVersion(th, m, i + 1); }, i >= V.length - 1).classList.add('vr'); n.classList.add('hasv'); }
-    bub.onclick = () => { if (String(getSelection()).length) return; n.classList.toggle('show'); };
   },
   /* Versions: a user message keeps every way the thread went on from it. The one on screen lives in thread.messages; the others wait in
      m.vers[i] = {content, ctx, attachments, tail}. Files in the workspace are not rolled back (that is what checkpoints are for). */

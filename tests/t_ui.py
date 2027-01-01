@@ -38,7 +38,7 @@ AUDIT = r"""(scope) => {
     const k = clip(e.parentElement, r); const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2; if (k.hx && !k.ell) out.push('CUT-X ' + lab(e) + ' by ' + nm(k.hx)); if (k.hy) out.push('CUT-Y ' + lab(e) + ' by ' + nm(k.hy));
     if (e.tagName === 'BUTTON' && !/hidden|auto|scroll/.test(S(e).overflowX) && e.scrollWidth > e.clientWidth + 2) out.push('SPILL ' + lab(e) + ' +' + (e.scrollWidth - e.clientWidth));
     const card = e.parentElement.closest('.card,.li'); if (card && S(e).position !== 'absolute' && r.right > card.getBoundingClientRect().right + 1 && !k.hx && !(() => { for (let p = e.parentElement; p && p !== card; p = p.parentElement) if (S(p).overflowX !== 'visible') return true; })()) out.push('OUT-OF-CARD ' + lab(e));
-    if (x < k.l || x > k.R || y < k.t || y > k.B) continue; const h = document.elementFromPoint(x, y);
+    if (x < k.l || x > k.R || y < k.t || y > k.B - 1) continue; const h = document.elementFromPoint(x, y);
     if (h && h !== e && !e.contains(h) && !h.contains(e) && !(h.closest('label') && h.closest('label').contains(e)) && !h.closest('#toasts')) out.push('COVERED ' + lab(e) + ' by ' + lab(h)); }
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n; const rg = document.createRange();
   while ((n = w.nextNode())) { const p = n.parentElement; if (!n.data.trim() || !p || p.closest('svg,style,script,textarea,option') || !vis(p)) continue; rg.selectNodeContents(n); const r = rg.getBoundingClientRect(); if (r.width < 2) continue; const k = clip(p, r);

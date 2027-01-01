@@ -16,7 +16,8 @@ const UI = DS.shell = {
     DS.bus.on('contrib:change', e => mark(e.point)); DS.bus.on('plugin:change', () => mark('plugin'));
     for (const ev of ['thread:switch', 'thread:create', 'sidebar:refresh', 'workspace:switch', 'run:end', 'run:start']) DS.bus.on(ev, () => { this.renderSide(); this.renderHeader(); });
     DS.bus.on('bridge:status', () => { this.renderHeader(); this.renderStatus(); });
-    for (const ev of ['models:change', 'models:identity', 'gguf:change']) DS.bus.on(ev, () => { this.renderHeader(); const t = Store.activeThread(); if (DS.ready && (!t || !t.messages.length) && DS.threadView.inEl) DS.threadView.renderAll(); });
+    let hq = 0; for (const ev of ['models:change', 'models:identity', 'gguf:change']) DS.bus.on(ev, () => { if (DS._loading || hq) return; hq = 1; requestAnimationFrame(() => { hq = 0; redraw(); }); });
+    const redraw = () => { this.renderHeader(); const t = Store.activeThread(); if (DS.ready && (!t || !t.messages.length) && DS.threadView.inEl) DS.threadView.renderAll(); };
     DS.bus.on('mcp:change', () => this.renderStatus()); DS.bus.on('theme:set', () => this.applyTheme());
     setInterval(() => { if (document.hidden) return; this.renderStatus(); this.renderRail(); }, 2000);
     this.applyTheme(); this.bindKeys();
@@ -72,7 +73,7 @@ const UI = DS.shell = {
   sideOpen() { return DS.isNarrow() ? document.body.classList.contains('side-open') : !document.body.classList.contains('side-collapsed'); },
   side(open) {
     const want = open == null ? !this.sideOpen() : !!open; const b = document.body;
-    if (DS.isNarrow()) { b.classList.toggle('side-open', want); if (want) { const f = $('#side button'); if (f) try { f.focus({ preventScroll: true }); } catch (_) {} } }
+    if (DS.isNarrow()) { b.classList.toggle('side-open', want); if (want) { if (this._sideDirty || !$('#side').firstChild) this.renderSide(); const f = $('#side button'); if (f) try { f.focus({ preventScroll: true }); } catch (_) {} } }
     else { b.classList.remove('side-open'); b.classList.toggle('side-collapsed', !want); Store.settings().sideCollapsed = !want; Store.save(); }
     this.renderRail();
   },
@@ -84,7 +85,7 @@ const UI = DS.shell = {
     const side = $('#side'); let x0 = null, y0 = 0;
     side.addEventListener('touchstart', e => { const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; }, { passive: true });
     side.addEventListener('touchend', e => { if (x0 == null) return; const t = e.changedTouches[0]; const dx = t.clientX - x0, dy = t.clientY - y0; x0 = null; if (dx < -50 && Math.abs(dx) > Math.abs(dy) * 1.3) this.closeDrawer(); }, { passive: true });
-    let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (!DS.isNarrow()) document.body.classList.remove('side-open'); this.renderRail(); }, 120); });
+    let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (!DS.isNarrow()) { document.body.classList.remove('side-open'); if (this._sideDirty) this.renderSide(); } this.renderRail(); }, 120); });
     addEventListener('orientationchange', () => setTimeout(() => this.renderRail(), 250));
   },
   renderVolatile() {
@@ -111,10 +112,12 @@ const UI = DS.shell = {
   },
   renderRail() {
     const r = $('#rail'); if (!r) return;
-    if (!r._bound) this.bindRail(r);
+    if (!r._bound) { this.bindRail(r); if (window.ResizeObserver) { let h = 0; new ResizeObserver(e => { const n = Math.round(e[0].contentRect.height); if (h && n !== h) { this._railIn = null; this.renderRail(); } h = n; }).observe(r); } }
     if (DS._loading && DS._look && DS._look.railHtml && DS._look.rail === (DS.isNarrow() ? 'n' : 'w') && Math.abs(DS._look.h - innerHeight) < 60) { if (this._railHtml !== DS._look.railHtml) r.innerHTML = this._railHtml = DS._look.railHtml; return; } /* last session's rail until the plugins are in */
     const g = this.railItems(); const SLOT = 48;
-    const cs = getComputedStyle(r); const H = r.clientHeight - parseFloat(cs.paddingTop || 0) - parseFloat(cs.paddingBottom || 0) - (g.forge.length ? 14 : 0) - 8;
+    /* the rail's own height only changes with the window: reading it after a view was mounted would lay that whole view out on the spot */
+    if (this._railIn == null || this._railFor !== innerHeight + 'x' + innerWidth) { const cs = getComputedStyle(r); this._railIn = r.clientHeight - parseFloat(cs.paddingTop || 0) - parseFloat(cs.paddingBottom || 0); this._railFor = innerHeight + 'x' + innerWidth; if (!this._railIn) this._railIn = null; }
+    const H = (this._railIn || 0) - (g.forge.length ? 14 : 0) - 8;
     let forge = g.forge, spill = []; let must = g.top.slice(0, 2).concat(forge); let settings = g.bottom.find(b => /settings/.test(b.id)) || g.bottom[g.bottom.length - 1];
     let cap = Math.max(4, Math.floor((H + 4) / SLOT)); const tight = must.length + 2 > cap; r.classList.toggle('tight', tight);
     if (tight) { cap = Math.max(4, Math.floor((H + 10) / 44)); if (must.length + 2 > cap) { const n = Math.max(0, cap - 4); spill = forge.slice(n); forge = forge.slice(0, n); must = g.top.slice(0, 2).concat(forge); } } /* short screens: extra Forge actions move into More, Settings stays */
@@ -146,6 +149,8 @@ const UI = DS.shell = {
       try { it.run(); } catch (err) { DS.kernel.log('error', it.__owner || 'rail', err.message); ui.toast(it.label + ' failed: ' + err.message, 'err'); } setTimeout(() => this.renderRail(), 0); });
   },
   renderSide() {
+    /* the drawer of a phone is drawn when it opens, not on every message */
+    if (DS.isNarrow() && !document.body.classList.contains('side-open')) { this._sideDirty = true; return; } this._sideDirty = false;
     const s = $('#side'); const w = Store.ws(); const th = Store.threads().filter(t => !t.hidden); const act = Store.activeThread(); const oq = $('#side-q', s), typing = oq && document.activeElement === oq ? [oq.selectionStart, oq.selectionEnd] : null, top = ($('#side-body', s) || {}).scrollTop || 0;
     s.innerHTML = '<div class="side-h"><svg class="logo" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#141a23"/><path d="M14 44h36l-6-10H30l-4-8h-6z" fill="var(--accent)"/><rect x="20" y="46" width="24" height="5" rx="2" fill="#ff8a3d"/></svg><span class="brand grow">Forge</span><button class="icon-btn" data-a="new" aria-label="New thread">' + DS.icons.plusChat + '</button></div>' +
       '<div style="padding:0 12px 6px"><button class="hchip" style="width:100%;justify-content:space-between" data-a="ws"><span class="mono">▣ ' + esc(w.name) + '</span><span class="muted">' + (w.backend.type === 'bridge' ? 'local' : 'browser') + ' ▾</span></button></div><div class="side-s"><input class="inp" id="side-q" type="search" placeholder="Search chats" aria-label="Search chats" autocapitalize="off" autocomplete="off"></div>' +
