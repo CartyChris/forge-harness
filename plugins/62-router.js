@@ -46,6 +46,13 @@ DS.plugin({
         return L.map((x, i) => ({ x, i, g: g(x) })).sort((a, b) => a.g - b.g || a.i - b.i)[0].x;
       });
     }
+    /* does this model cost nothing to step in with? Keyless, local and “:free” models, and free-tier keys whose quota is per model. Gateways that also sell paid models count only for their free ids. Unknown = paid. */
+    const MIXED = ['openrouter', 'vercel-ai', 'huggingface', 'nous', 'hackclub', 'deepseek'];
+    function isFree(c) {
+      const id = String(c.model || c.id || ''), C = DS.service('forge.providers.core'), sp = C && C.spec ? C.spec(c.provider) : null; const po = DS.kernel.list('provider').find(p => p.id === c.provider); if (FREE_ID.test(id) || c.provider === 'sim' || (po && (po.private || po.keyless || po.route === 'local'))) return true;
+      if (!sp) return false; if (sp.local || sp.keyless) return true; const m = (sp.models || []).find(x => x.id === id); if (m && m.free) return true;
+      return !!sp.freeTier && !MIXED.includes(c.provider) && !(c.provider === 'gemini' && /(^|[-_.])(pro|ultra)\b/i.test(id));
+    }
     function defaultChain() {
       const m = M(); const hasKey = id => { try { return !!(m && m.hasKey && m.hasKey(id)); } catch (_) { return false; } };
       let gw = false; try { const g = DS.service('forge.gateway'); gw = !!(g && g.get && g.get()) || /^https?:/.test(location.protocol); } catch (_) {}
@@ -55,8 +62,8 @@ DS.plugin({
       const keyed = cat.filter(x => hasKey(x.provider) && (x.free || x.freeTier || x.provider === 'deepseek')); bestModels(keyed, () => true).sort((a, b) => pr(a.provider) - pr(b.provider)).forEach(add);
       bestModels(cat.filter(x => (x.keyless || x.keyOptional) && x.route === 'direct'), () => true).sort((a, b) => pr(a.provider) - pr(b.provider)).forEach(add);
       if (gw) cat.filter(x => x.keyless && x.free && x.route !== 'direct' && x.route !== 'local').sort((a, b) => rank(a.route) - rank(b.route)).forEach(add);
-      /* quotas are usually counted per model: when a provider's first pick runs out, its other models often still answer. They come after every first pick. */
-      const more = []; for (const o of out) { if (!hasKey(o.provider) || o.provider === 'claude_artifact') continue; const L = keyed.filter(x => x.provider === o.provider && x.id !== o.model && !/embed|whisper|tts|guard|image|audio|moderation/i.test(x.id)); const f = L.filter(x => FREE_ID.test(x.id)); (f.length ? f : L).slice(0, 2).forEach(x => more.push({ provider: x.provider, model: x.id, route: x.route || '', extra: true })); }
+      /* quotas are usually counted per model: when a provider's first pick runs out, its other models often still answer. They come after every first pick, and only when they are free too. */
+      const more = []; for (const o of out) { if (!hasKey(o.provider) || o.provider === 'claude_artifact') continue; const L = keyed.filter(x => x.provider === o.provider && x.id !== o.model && !/embed|whisper|tts|guard|image|audio|moderation/i.test(x.id) && isFree(x)); const f = L.filter(x => FREE_ID.test(x.id)); (f.length ? f : L).slice(0, 2).forEach(x => more.push({ provider: x.provider, model: x.id, route: x.route || '', extra: true })); }
       return byHealth(out).slice(0, 10).concat(byHealth(more).slice(0, 8));
     }
     const custom = () => { const c = ctx.data.get('chain', null); return Array.isArray(c) && c.length ? c : null; };
@@ -235,7 +242,7 @@ DS.plugin({
     }
     async function stream(opts) {
       opts = opts || {}; const tid = (opts.thread && opts.thread.id) || 'none';
-      const base = chain().slice(); const tried = [];
+      const base = chain().filter(c => !opts.freeOnly || isFree(c)); const tried = [];
       if (!base.length) throw fail(tried, tid);
       const st = sticky[tid]; let isSticky = false;
       if (st && st.until > now()) { const i = base.findIndex(c => keyOf(c) === st.key); if (i >= 0) { isSticky = true; if (i > 0) base.unshift(base.splice(i, 1)[0]); } }
@@ -251,7 +258,7 @@ DS.plugin({
         }
       }
       let a, mode = 'failover', escalated = '';
-      if (cascadeOn()) {
+      if (cascadeOn() && !opts.freeOnly) {
         mode = 'cascade';
         a = await attempt(base, opts, true, tried);
         if (!a) throw fail(tried, tid);
@@ -318,15 +325,15 @@ DS.plugin({
     async function ffStream(primary, opts) {
       opts = opts || {}; let started = false; const od = opts.onDelta;
       const o2 = Object.assign({}, opts, { onDelta: d => { if (d && (d.content || d.reasoning || d.toolDelta)) started = true; od && od(d); } });
-      let why = '';
+      let why = '', offer = null;
       if (primary) {
         try { return await primary.stream(o2); }
-        catch (e) { if ((e && e.name === 'AbortError') || started || !worthy(e)) throw e; if (primary.private) throw e; /* an on-device model was picked to keep the chat on this device: never pass it to a cloud model instead */ why = (primary.label || primary.id) + ': ' + classify(e).msg; }
+        catch (e) { if ((e && e.name === 'AbortError') || started || !worthy(e)) throw e; if (primary.private) throw e; /* an on-device model was picked to keep the chat on this device: never pass it to a cloud model instead */ offer = e.offer || null; why = (primary.label || primary.id) + ': ' + classify(e).msg; }
       } else why = 'no key / provider unavailable for "' + (S().provider || '?') + '"';
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
       if (online) {
         const tid = (opts.thread && opts.thread.id) || 'none'; const tried = [];
-        const base = chain().filter(c => !primary || c.provider !== primary.id);
+        const base = chain().filter(c => (!primary || c.provider !== primary.id) && (!offer || isFree(c))); /* a team that is waiting for a yes to a paid stand-in gets only free help meanwhile */
         const st = sticky[tid]; if (st && st.until > now()) { const i = base.findIndex(c => keyOf(c) === st.key); if (i > 0) base.unshift(base.splice(i, 1)[0]); }
         if (base.length) {
           const fo = Object.assign({}, o2, { firstByteMs: +S().freeFallbackFirstByteMs || 25000 });
@@ -344,7 +351,7 @@ DS.plugin({
       if (started) throw new Error('free fallback: stream already started');
       const sim = DS.kernel.list('provider').find(p => p.id === 'sim');
       /* only chat runs (they pass a thread) end in the Sim; helper calls (triage, reviewers…) get an error and use their own offline path */
-      if (!sim || !opts.thread || opts.noSim) { const err = new Error('No free model answered — ' + why); err.freeFallbackExhausted = true; err.retryAfter = soonest(); throw err; } /* noSim: a run that already did real work is never finished by the scripted demo */
+      if (!sim || !opts.thread || opts.noSim || offer) { const err = new Error('No free model answered — ' + why); err.freeFallbackExhausted = true; if (offer) err.offer = offer; err.retryAfter = soonest(); throw err; } /* noSim: a run that already did real work is never finished by the scripted demo */
       offerBest(why);
       return sim.stream(opts);
     }
@@ -392,7 +399,7 @@ DS.plugin({
     ctx.provide('forge.router', { freeFallback: { on: ffOn, set: v => { S().freeFallback = !!v; try { DS.store.save(); } catch (_) {} refresh(); }, offer: openBest }, last: () => last, history: () => history.slice(), chain, setChain, resetChain: () => { ctx.data.del('chain'); refresh(); }, cooldowns: () => explain().cooldowns, clearCooldowns: () => clearCool(),
       health: () => Object.fromEntries(Object.keys(health).map(k => [k, { ok: okNow(k), ttft: health[k].ttft, n: health[k].n, ts: health[k].ts, shift: shift(k) }])),
       noteHealth: (provider, model, ok, ms) => { const k = provider + '|' + model; noteHealth(k, ok, ms); if (ok) clearCool(k); else refresh(); }, resetHealth: () => { health = {}; ctx.data.set('health', health); refresh(); },
-      use, active, explain, classify, soonest, sticky: () => Object.assign({}, sticky),
+      use, active, explain, classify, soonest, isFree, sticky: () => Object.assign({}, sticky),
       cache: { on: cacheOn, set: v => { ctx.data.set('cacheOn', !!v); refresh(); }, hits, clear: () => { ctx.data.set('cache', {}); ctx.data.set('hits', 0); refresh(); } },
       cascade: { on: cascadeOn, set: v => { ctx.data.set('cascadeOn', !!v); refresh(); }, strong: strongCand, setStrong: k => { ctx.data.set('strong', k || ''); refresh(); } } });
 

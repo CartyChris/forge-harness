@@ -15,7 +15,7 @@ setting, service and saved-data key before and after, and exits 1 when one is mi
 
 ## Models
 - OpenAI's GPT-6 models use the Responses API, so they can use tools and keep their reasoning between steps.
-- **Experts**: several models on one answer in one chat (relay, mixture or review), with stand-ins when one runs out (`/experts`).
+- **Experts**: several models on one answer in one chat (relay, mixture or review) (`/experts`). When a member runs out, a free or on-device model may step in. Another paid member does so only after you say yes: a button offers it at that moment, and a switch in Experts remembers it (off at first).
 - **Your own .gguf**: add from the device, a link or a Hugging Face repo; checked, kept in this browser, runs offline (`/gguf`). The on-device engine was called in an outdated way before and could not answer; it now runs wllama 4.1 (3.8 still works), also from file://.
 - A chat with an on-device model is never passed to a cloud model when something fails.
 
@@ -39,7 +39,7 @@ setting, service and saved-data key before and after, and exits 1 when one is mi
 
 ## While it works
 - The screen stays awake during long tasks, the tab title shows working / done / needs you, and a notification is available (Settings › While it works).
-- A provider's other free models join the route after every first pick, because quotas are usually counted per model.
+- A provider's other free models join the route after every first pick, because quotas are usually counted per model. Only free ones are added by themselves.
 - A model that can see pictures gets one of the canvas app it just checked (Settings).
 - A helper's time limit can be set (Agents) and no longer counts waiting for quota or for your approval.
 - Cost view: list prices for four OpenAI GPT-6 models are filled in, as read on 2027-01-01. Change them if yours differ.

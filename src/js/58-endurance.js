@@ -65,8 +65,8 @@ DS.endure = {
   on: () => Store.settings().endure !== false,
   marathon: () => !!(Store.state.toggles && Store.state.toggles.marathon),
   /* a run that cannot go on right now: draw it, save it, wait for the clock, “Try now” or Stop */
-  async wait(thread, msg, rec, ms, reason, kind) {
-    const part = { type: 'wait', kind, reason: String(reason || '').slice(0, 240), from: now(), until: now() + ms, done: 0 }; msg.parts.push(part);
+  async wait(thread, msg, rec, ms, reason, kind, offer) {
+    const part = { type: 'wait', kind, reason: String(reason || '').slice(0, 240), from: now(), until: now() + ms, done: 0, offer: offer || undefined }; msg.parts.push(part);
     thread.paused = { until: part.until, reason: part.reason, kind, msg: msg.id }; Store.save(); DS.bus.emit('msg:update', { thread, msg }); DS.bus.emit('run:wait', { thread, msg, part });
     try {
       await new Promise((res, rej) => {

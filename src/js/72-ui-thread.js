@@ -103,7 +103,7 @@ const TV = DS.threadView = {
     if (running && !parts.length) { if (!n._typing) { n._typing = el('div', { class: 'typing' }, '<i></i><i></i><i></i>'); } fin.appendChild(n._typing); } else if (n._typing) { n._typing.remove(); n._typing = null; }
     let foot = $('.foot', n);
     if (!running && (m.meta.endedAt)) { if (!foot) { foot = el('div', { class: 'foot' }); n.appendChild(foot); } this.renderFoot(foot, m, th); } else if (foot) foot.remove();
-    if (m.meta.error && !n._err) { n._err = true; } if (m.meta.error) { let eb = $('.errbox', n); if (!eb) { eb = el('div', { class: 'errbox' }); n.insertBefore(eb, foot || null); } eb.textContent = m.meta.error; }
+    if (m.meta.error && !n._err) { n._err = true; } if (m.meta.error) { let eb = $('.errbox', n); if (!eb) { eb = el('div', { class: 'errbox' }); n.insertBefore(eb, foot || null); } eb.textContent = m.meta.error; const f = m.meta.offer, th = Store.activeThread(); if (f && DS.agent.canResume(th)) { const b = el('button', { class: 'btn sm', 'data-offer': '1', style: 'display:flex;margin-top:8px;min-height:40px;white-space:normal;text-align:left' }); b.textContent = f.label; b.title = f.text; b.onclick = () => { const s = DS.service(f.service); if (s && s.accept) s.accept(); DS.agent.resume(th).catch(e => ui.toast(e.message, 'err')); }; eb.appendChild(b); } }
     this.scroll();
   },
   syncParts(host, list, m) {
@@ -136,9 +136,10 @@ const TV = DS.threadView = {
   },
   /* a pause the person can see, shorten or end */
   renderWait(node, p, m) {
-    if (p.done || m.meta.endedAt) { if (node._s === 'd') return; node._s = 'd'; clearInterval(node._iv); const ms = (p.done || m.meta.endedAt) - p.from; node.className = 'waited'; node.textContent = ms > 1500 ? 'Waited ' + DS.fmtDur(ms) + ' (' + ({ quota: 'free quota', retry: 'provider busy', drop: 'connection dropped' }[p.kind] || 'pause') + '), then went on.' : ''; return; }
+    if (p.done || m.meta.endedAt) { if (node._s === 'd') return; node._s = 'd'; clearInterval(node._iv); const ms = (p.done || m.meta.endedAt) - p.from; node.className = 'waited'; node.textContent = ms > 1500 ? 'Waited ' + DS.fmtDur(ms) + ' (' + ({ quota: p.offer ? 'quota' : 'free quota', retry: 'provider busy', drop: 'connection dropped' }[p.kind] || 'pause') + '), then went on.' : ''; return; }
     if (node._s === 'w') return; node._s = 'w'; node.className = 'waiting'; node.setAttribute('role', 'status');
-    node.innerHTML = '<div><b>' + ({ quota: 'Free quota used up for now', retry: 'The provider is not answering', drop: 'The connection dropped' }[p.kind] || 'Paused') + '</b><span data-t></span></div><p></p><div class="row"><button class="btn sm pri" data-now>Try now</button><button class="btn sm" data-models>Pick another model</button></div>';
+    node.innerHTML = '<div><b>' + ({ quota: p.offer ? 'This model is out of quota for now' : 'Free quota used up for now', retry: 'The provider is not answering', drop: 'The connection dropped' }[p.kind] || 'Paused') + '</b><span data-t></span></div><p></p><div class="row"><button class="btn sm pri" data-now>Try now</button><button class="btn sm" data-models>Pick another model</button></div>';
+    if (p.offer) { const b = el('button', { class: 'btn sm', 'data-offer': '1' }); b.textContent = p.offer.label; b.title = p.offer.text; b.onclick = () => { const s = DS.service(p.offer.service); if (s && s.accept) s.accept(); DS.endure.wake(Store.activeThread()); }; $('.row', node).insertBefore(b, $('[data-models]', node)); $('.row', node).style.flexWrap = 'wrap'; }
     $('p', node).textContent = p.kind === 'drop' ? '' : p.reason; const tick = () => { const s = Math.max(0, Math.ceil((p.until - now()) / 1000)); const t = $('[data-t]', node); if (t) t.textContent = s > 3600 ? 'goes on at ' + new Date(p.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'goes on in ' + (s >= 60 ? Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : s + ' s'); if (!node.isConnected) clearInterval(node._iv); };
     tick(); node._iv = setInterval(tick, 1000); $('[data-now]', node).onclick = () => DS.endure.wake(Store.activeThread()); $('[data-models]', node).onclick = () => { const M = DS.service('forge.models'); if (M) M.openPicker(); else DS.shell.show('settings'); };
   },

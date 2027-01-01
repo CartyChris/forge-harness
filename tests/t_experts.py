@@ -72,8 +72,25 @@ async def main():
         reqs.clear(); r = await pg.evaluate(RUN, ['thanks!', False]); check('small talk goes to the Fast one', reqs[0]['model'] == 'gpt-6-luna', [x['model'] for x in reqs])
         # stand-in on quota
         reqs.clear(); rules['fn'] = lambda q: (429, {'error': {'message': 'Rate limit reached'}}, {'retry-after': '40'}) if q['model'] == 'gpt-6.2-sol' else relay(q)
-        r = await pg.evaluate(RUN, ['Build three files again', True]); ms = [x['model'] for x in reqs]
-        check('a member out of quota is replaced at once and rested', not r['err'] and len(r['tools']) == 3 and ms.count('gpt-6.2-sol') == 1, (ms, r))
+        await pg.evaluate("DS.shell.show('thread')"); run = asyncio.ensure_future(pg.evaluate(RUN, ['Build three files again', True])); await pg.wait_for_selector('.waiting [data-offer]', timeout=8000); ms = [x['model'] for x in reqs]
+        check('a paid teammate never steps in unasked', ms == ['gpt-6.2-astra', 'gpt-6.2-sol'] and not await pg.evaluate("DS.service('forge.experts').config().standIn"), ms)
+        t = await pg.inner_text('.waiting'); o = await pg.evaluate("(() => { const b = document.querySelector('.waiting [data-offer]').getBoundingClientRect(); return [b.height, document.documentElement.scrollWidth - innerWidth]; })()"); check('the offer names who would take over and fits the phone', 'Let GPT-6.2 Astra (paid) take over' in t and o[0] >= 32 and o[1] <= 0, [t, o])
+        if SHOT: os.makedirs(SHOT, exist_ok=True); await pg.screenshot(path=SHOT + '/offer.png')
+        await pg.click('.waiting [data-offer]'); r = await run; ms = [x['model'] for x in reqs]
+        check('after a yes the task goes on and the empty one rests', not r['err'] and len(r['tools']) == 3 and ms.count('gpt-6.2-sol') == 1 and ms.count('gpt-6.2-astra') > 2, (ms, r))
+        # nothing answered yet: the offer stands under the error, and a free model helps without being asked
+        await pg.evaluate("DS.service('forge.experts').wake(); DS.service('forge.experts').set({ standIn: false })"); reqs.clear(); rules['fn'] = lambda q: (429, {'error': {'message': 'Rate limit reached'}}, {'retry-after': '90'}) if q['model'] == 'gpt-6-luna' else resp(q['model'], 'Hello from ' + q['model'])
+        r = await pg.evaluate(RUN, ['hi there', True]); ms = [x['model'] for x in reqs]; check('a short question does not move to a dearer model either', r['err'] and ms == ['gpt-6-luna'], (ms, r))
+        await pg.wait_for_selector('.errbox [data-offer]'); await pg.click('.errbox [data-offer]'); await pg.wait_for_function("(() => { const m = DS.store.activeThread().messages.at(-1); return m.meta.endedAt && !m.meta.error && !DS.agent.isRunning(DS.store.activeThread()); })()", timeout=8000); check('and goes on from the error after a yes', len(reqs) == 2 and reqs[1]['model'] != 'gpt-6-luna', [x['model'] for x in reqs])
+        groq = []
+        async def g(route):
+            if route.request.method == 'OPTIONS': return await route.fulfill(status=204, headers=H)
+            if route.request.url.endswith('/models'): return await route.fulfill(status=200, headers=H, body='{"data":[{"id":"qwen/qwen3-32b"}]}')
+            groq.append(route.request.url); await route.fulfill(status=200, headers={**H, 'content-type': 'text/event-stream'}, body='data: ' + json.dumps({'choices': [{'delta': {'content': 'free help'}}]}) + '\n\ndata: [DONE]\n\n')
+        await pg.route('https://api.groq.com/**', g); ds = []; await pg.route('https://api.deepseek.com/**', lambda r: (ds.append(r.request.url), r.abort())[1])
+        await pg.evaluate("async () => { const E = DS.service('forge.experts'); E.wake(); E.set({ standIn: false }); DS.service('forge.models').setKey('groq', 'k'); DS.service('forge.models').setKey('deepseek', 'k'); await DS.service('forge.models').discover('groq'); DS.store.settings().freeFallback = true; E.set({ members: E.presets('openai') }); }"); reqs.clear()
+        r = await pg.evaluate(RUN, ['hi there', True]); check('a free model steps in by itself, a paid DeepSeek key is left alone', 'free help' in r['text'] and [x['model'] for x in reqs] == ['gpt-6-luna'] and not [u for u in ds if 'completions' in u], (r, ds, [x['model'] for x in reqs]))
+        await pg.evaluate("() => { const M = DS.service('forge.models'); M.setKey('groq', ''); M.setKey('deepseek', ''); DS.store.settings().freeFallback = false; DS.service('forge.experts').set({ members: null }); }")
         await pg.evaluate("DS.service('forge.experts').wake()")
         # mixture
         await pg.evaluate("DS.service('forge.experts').set({ mode: 'mixture' })"); reqs.clear()

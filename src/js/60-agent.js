@@ -151,7 +151,7 @@ const Agent = DS.agent = {
     if (opts.resume) { /* go on inside the last answer: same message, same tool history */
       msg = thread.messages[thread.messages.length - 1]; if (!msg || msg.role !== 'assistant' || !msg.api) throw new Error('nothing to continue here');
       for (let i = thread.messages.length - 2; i >= 0; i--) if (thread.messages[i].role === 'user') { text = thread.messages[i].content; break; }
-      const why = msg.meta.error ? 'after an error' : msg.meta.aborted ? 'after you stopped it' : ''; delete msg.meta.error; delete msg.meta.aborted; delete msg.meta.interrupted; delete msg.meta.limit; delete msg.meta.endedAt; msg.meta.resumed = (msg.meta.resumed || 0) + 1;
+      const why = msg.meta.error ? 'after an error' : msg.meta.aborted ? 'after you stopped it' : ''; delete msg.meta.error; delete msg.meta.offer; delete msg.meta.aborted; delete msg.meta.interrupted; delete msg.meta.limit; delete msg.meta.endedAt; msg.meta.resumed = (msg.meta.resumed || 0) + 1;
       msg.parts.forEach(p => { if (p.type === 'tool' && (p.status === 'running' || p.status === 'pending')) p.status = 'aborted'; }); this.closeCalls(msg.api);
       const last = msg.api[msg.api.length - 1]; if (!last || last.role !== 'tool') msg.api.push({ role: 'user', content: '[FORGE] Continue the task from where you stopped' + (why ? ' (' + why + ')' : '') + '. Do not repeat what is already done.' });
     } else {
@@ -211,11 +211,11 @@ const Agent = DS.agent = {
           if (got) keep();
           const may = live > 0 || long || (c.retryAfter != null && c.retryAfter <= 30 && c.quota); const left = E.maxWaitMs() - waited;
           if (may && c.retry && left > 0) {
-            if (!c.quota && soft < 4) { soft++; const ms = [1500, 5000, 15000, 45000][soft - 1]; waited += ms; await E.wait(thread, msg, rec, ms, c.msg, 'retry'); steps--; continue; }
+            if (!c.quota && soft < 4) { soft++; const ms = [1500, 5000, 15000, 45000][soft - 1]; waited += ms; await E.wait(thread, msg, rec, ms, c.msg, 'retry', e.offer); steps--; continue; }
             /* look again at least every 15 minutes: quotas often come back before the longest cooldown ends */
-            const ms = Math.min(left, 900e3, Math.max(3000, (c.retryAfter != null ? c.retryAfter + 1 : 60) * 1000)); waited += ms; await E.wait(thread, msg, rec, ms, c.msg, c.quota ? 'quota' : 'retry'); steps--; continue;
+            const ms = Math.min(left, 900e3, Math.max(3000, (c.retryAfter != null ? c.retryAfter + 1 : 60) * 1000)); waited += ms; await E.wait(thread, msg, rec, ms, c.msg, c.quota ? 'quota' : 'retry', e.offer); steps--; continue;
           }
-          throw e;
+          if (e.offer) msg.meta.offer = e.offer; throw e;
         }
         if (provider.id !== 'sim') live++; soft = 0; shrink = 0;
         if (provider.isFreeFallback && res) { try { const L = DS.service('forge.router') && DS.service('forge.router').last(); if (L && L.mode === 'free-fallback' && L.thread === thread.id && L.used) { const [pp, mm] = String(L.used).split('|'); msg.meta.provider = pp; if (mm) msg.meta.model = mm; msg.meta.via = 'free-fallback'; if (pp === 'sim') live--; } } catch (_) {} }  /* tag who really answered */
