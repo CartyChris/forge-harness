@@ -317,7 +317,7 @@ DS.plugin({
       let why = '';
       if (primary) {
         try { return await primary.stream(o2); }
-        catch (e) { if ((e && e.name === 'AbortError') || started || !worthy(e)) throw e; why = (primary.label || primary.id) + ': ' + classify(e).msg; }
+        catch (e) { if ((e && e.name === 'AbortError') || started || !worthy(e)) throw e; if (primary.private) throw e; /* an on-device model was picked to keep the chat on this device: never pass it to a cloud model instead */ why = (primary.label || primary.id) + ': ' + classify(e).msg; }
       } else why = 'no key / provider unavailable for "' + (S().provider || '?') + '"';
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
       if (online) {

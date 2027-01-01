@@ -140,6 +140,12 @@ DS.plugin({
     async function keepEngine(urls) { try { const have = await keep.get('wllama'); if (have && have.js.url === urls.js) return; const rec = { ts: Date.now() }; for (const [k, u] of Object.entries(urls)) { const r = await fetch(u); if (!r.ok) throw new Error(u + ' ' + r.status); rec[k] = { url: u, blob: await r.blob() }; } await keep.put('wllama', rec); ctx.log('info', 'wllama engine kept for offline use'); } catch (e) { ctx.log('info', 'wllama engine not kept: ' + e.message); } }
     async function keptEngine() { const r = await keep.get('wllama'); if (!r || !r.js || !r.wasm) return null; const url = (b, t) => URL.createObjectURL(new Blob([b], { type: t })); const m = await import(url(r.js.blob, 'text/javascript')); return { mod: m, wasm: url(r.wasm.blob, 'application/wasm'), compat: r.compat && url(r.compat.blob, 'application/wasm'), from: r.js.url }; }
     const needCompat = () => typeof WebAssembly.Suspending !== 'function';
+    /* opened as a local file the page has no origin, and browsers then refuse module workers made from a blob: address (the engine makes
+       one). The same script given as a data: address is allowed, so swap it while the engine starts. */
+    function localFileWorkers() {
+      if (self.origin !== 'null' && location.protocol !== 'file:') return () => {}; const Real = self.Worker; const read = u => { const q = new XMLHttpRequest(); q.open('GET', u, false); q.send(); return q.responseText; };
+      function Shim(u, o) { if (o && o.type === 'module' && /^blob:/.test(String(u))) { try { u = 'data:text/javascript;charset=utf-8,' + encodeURIComponent(read(u)); } catch (_) {} } return new Real(u, o); } Shim.prototype = Real.prototype; self.Worker = Shim; return () => { if (self.Worker === Shim) self.Worker = Real; };
+    }
     const cfgKey = id => [id, ws().nctx, ws().gpu].join('|'); let wlKey = '', wlOld = false;
     async function _loadWllama(id) {
       const want = pickGguf(id); if (wl && wlKey === cfgKey(want.id)) return wl;
@@ -156,10 +162,10 @@ DS.plugin({
         if (wl) { try { await wl.exit(); } catch (_) {} wl = null; wlModel = ''; wlKey = ''; }
         const own = want.own; const ctxLen = Math.max(512, Math.min(+ws().nctx || 4096, own && own.ctx ? own.ctx : 1e9)); const files = own ? await G().open(own.id) : null;
         const go = async gpu => {
-          const inst = make(); const lo = { n_ctx: ctxLen, n_threads: threads }; if (!gpu || ver < 4) lo.n_gpu_layers = 0; if (ver >= 4) lo.n_parallel = 1;
+          const undo = localFileWorkers(); const inst = make(); const lo = { n_ctx: ctxLen, n_threads: threads }; if (!gpu || ver < 4) lo.n_gpu_layers = 0; if (ver >= 4) lo.n_parallel = 1;
           lo.progressCallback = ({ loaded, total }) => { st.progress.wllama = total ? Math.round(loaded * 100 / total) : 0; st.wllama = 'downloading ' + st.progress.wllama + '%'; refresh(); };
           try { if (files) { st.wllama = 'loading the model'; refresh(); await inst.loadModel(files, lo); } else { st.wllama = 'downloading 0%'; refresh(); if (typeof inst.loadModelFromHF === 'function' && want.repo) await inst.loadModelFromHF({ repo: want.repo, file: want.file }, lo); else await inst.loadModelFromUrl(want.url, lo); } return inst; }
-          catch (e) { try { await inst.exit(); } catch (_) {} throw e; }
+          catch (e) { try { await inst.exit(); } catch (_) {} throw e; } finally { undo(); }
         };
         const gpu = ws().gpu !== 'off' && ver >= 4 && !needCompat() && !!navigator.gpu && !!(await withT(navigator.gpu.requestAdapter().catch(() => null), 1500, null));
         let inst; try { inst = await go(gpu); st.gpu = gpu; } catch (e) { if (!gpu) throw e; ctx.log('warn', 'wllama on the GPU failed (' + e.message + '), using the processor'); inst = await go(false); st.gpu = false; }
@@ -176,7 +182,7 @@ DS.plugin({
     const oaiMsgs = messages => messages.map(m => { const o = { role: m.role, content: txt(m.content) }; if (m.tool_calls) o.tool_calls = m.tool_calls.map(t => ({ id: t.id, type: 'function', function: { name: t.function.name, arguments: t.function.arguments } })); if (m.tool_call_id) o.tool_call_id = m.tool_call_id; return o; });
     const wlModels = () => allGguf().map(g => g.id);
     const wlProv = {
-      id: 'wllama', label: 'On-device GGUF (wllama, works on iPhone without WebGPU)', route: 'local', order: 86, models: LA_GGUF.map(g => g.id), keyless: true,
+      id: 'wllama', label: 'On-device GGUF (wllama, works on iPhone without WebGPU)', route: 'local', private: true, order: 86, models: LA_GGUF.map(g => g.id), keyless: true,
       available: () => typeof WebAssembly === 'object',
       contextTokens: () => { const g = pickGguf(ws().gguf); return Math.min(+ws().nctx || 4096, g.own && g.own.ctx ? g.own.ctx : 1e9); },
       async stream({ messages, tools, model, signal, onDelta, temperature }) {
@@ -193,8 +199,8 @@ DS.plugin({
         let text = '', think = '', usage = null, tim = null, fin = ''; const calls = [];
         try {
           const it = await w.createChatCompletion(req);
-          for await (const c of it) {
-            if (signal && signal.aborted) break; if (c.usage) usage = c.usage; if (c.timings) tim = c.timings; const ch = c.choices && c.choices[0]; if (!ch) continue; const d = ch.delta || {}; if (ch.finish_reason) fin = ch.finish_reason;
+          for await (const c of it) { /* no early break: the engine's own abort ends the loop, and breaking first would leave its rejection unhandled */
+            if (c.usage) usage = c.usage; if (c.timings) tim = c.timings; const ch = c.choices && c.choices[0]; if (!ch) continue; const d = ch.delta || {}; if (ch.finish_reason) fin = ch.finish_reason;
             if (d.reasoning_content) { think += d.reasoning_content; onDelta && onDelta({ reasoning: d.reasoning_content }); } if (d.content) { text += d.content; onDelta && onDelta({ content: d.content }); }
             for (const tc of d.tool_calls || []) { const i = tc.index || 0; const x = calls[i] || (calls[i] = { id: tc.id || DS.util.uid('call'), name: '', args: '' }); if (tc.id) x.id = tc.id; if (tc.function) { if (tc.function.name) { x.name += tc.function.name; onDelta && onDelta({ toolDelta: { name: x.name } }); } if (tc.function.arguments) x.args += tc.function.arguments; } }
           }
@@ -325,8 +331,8 @@ DS.plugin({
         const b = e.target.closest('button'); if (!b) return;
         if (b.dataset.gu) { useGguf(b.dataset.gu); ctx.toast('Chat now uses ' + (pickGguf(b.dataset.gu).own || {}).name, 'ok'); return; }
         if (b.dataset.gd) { const g = G(), m = g.list().find(x => x.id === b.dataset.gd); if (m && await DS.ui.confirm('Delete ' + m.name + ' (' + DS.fmtBytes(m.size) + ') from this browser?', 'Delete')) { if (wlModel === m.id) await unload('wllama'); await g.remove(m.id); if (ws().gguf === m.id) setWs({ gguf: LA_GGUF[0].id }); ownSig = ''; paint(); recheck(); } return; }
-        if (b.closest('.la-f') || b.type === 'submit') return;
-        if (b.dataset.use) { const M = ctx.service('forge.models'); if (M && M.select) M.select(b.dataset.use, ''); else { DS.store.settings().provider = b.dataset.use; DS.store.settings().forceSim = false; DS.store.save && DS.store.save(); } DS.bus.emit('status:refresh'); ctx.toast('Chat now uses ' + b.dataset.use + ' (falls back to Sim if unavailable).', 'ok'); return; }
+        if (b.closest('.la-link')) return;
+        if (b.dataset.use) { const M = ctx.service('forge.models'); if (M && M.select) M.select(b.dataset.use, ''); else { DS.store.settings().provider = b.dataset.use; DS.store.settings().forceSim = false; DS.store.save && DS.store.save(); } DS.bus.emit('status:refresh'); ctx.toast('Chat now uses ' + b.dataset.use + (b.dataset.use === 'wllama' ? '.' : ' (falls back to Sim if unavailable).'), 'ok'); return; }
         const a = b.dataset.a; b.disabled = true;
         try {
           if (a === 'recheck') await recheck(); else if (a === 'gg-link') { form.hidden = !form.hidden; if (!form.hidden) form.querySelector('input').focus(); } else if (a === 'gg-cancel') G().cancel();

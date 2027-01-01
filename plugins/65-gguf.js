@@ -69,7 +69,7 @@ DS.plugin({
         if (info.parts > 1 && fs.length !== info.parts) throw new Error('This model is split in ' + info.parts + ' files and ' + fs.length + ' was picked. Pick all of them together.');
         if (info.parts <= 1 && fs.length > 1) throw new Error('Pick one model at a time (only the parts of one split model go together).');
         const size = fs.reduce((n, f) => n + f.size, 0); await room(size); const out = []; let done = 0;
-        for (const f of fs) { const key = slug(f.name) + '.gguf'; try { const r = await store(key, f.stream(), f.size, n => tick(b, done + n, size), b.ac.signal); out.push({ key, size: r.size, where: r.where }); } catch (e) { if (e.name === 'AbortError') { for (const o of out) await drop(o); throw e; } ctx.log('warn', 'gguf: could not store ' + key + ' (' + e.message + '); it stays usable until this page closes'); session.set(key, f); out.push({ key, size: f.size, where: 'session' }); } done += f.size; }
+        for (const f of fs) { const key = slug(f.name.replace(/\.gguf$/i, '')) + '.gguf'; try { const r = await store(key, f.stream(), f.size, n => tick(b, done + n, size), b.ac.signal); out.push({ key, size: r.size, where: r.where }); } catch (e) { if (e.name === 'AbortError') { for (const o of out) await drop(o); throw e; } ctx.log('warn', 'gguf: could not store ' + key + ' (' + e.message + '); it stays usable until this page closes'); session.set(key, f); out.push({ key, size: f.size, where: 'session' }); } done += f.size; }
         return finish(name, info, out);
       });
     }
