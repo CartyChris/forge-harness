@@ -102,7 +102,7 @@ DS.plugin({
 
     /* ---------- provider 1: Chrome built-in AI ---------- */
     ctx.provider({
-      id: 'chrome_ai', label: 'Chrome built-in AI (Gemini Nano, on-device)', route: 'local', order: 85, models: ['gemini-nano'], keyless: true,
+      id: 'chrome_ai', label: 'Chrome built-in AI (Gemini Nano, on-device)', route: 'local', private: true, order: 85, models: ['gemini-nano'], keyless: true,
       available: () => hasLM(),
       async stream({ messages, signal, onDelta }) {
         if (!hasLM()) throw new Error('Chrome built-in AI: the Prompt API (self.LanguageModel) is not exposed here. It needs desktop Chrome 148+ with the on-device model enabled; other browsers and iOS do not have it.');
@@ -229,7 +229,7 @@ DS.plugin({
       } catch (e) { st.tjs = 'error'; st.errors.tjs = String(e.message || e); refresh(); throw new Error('Transformers.js: ' + st.errors.tjs); }
     }
     ctx.provider({
-      id: 'tjs_local', label: 'Transformers.js text-generation (small models)', route: 'local', order: 87, models: LA_TJS_MODELS.map(m => m.id), keyless: true,
+      id: 'tjs_local', label: 'Transformers.js text-generation (small models)', route: 'local', private: true, order: 87, models: LA_TJS_MODELS.map(m => m.id), keyless: true,
       available: () => typeof WebAssembly === 'object',
       async stream({ messages, signal, onDelta }) {
         const gen = await loadTjs(); const T = libs.tjs; let acc = '';

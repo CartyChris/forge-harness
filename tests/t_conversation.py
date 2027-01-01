@@ -47,6 +47,13 @@ async def main():
         await drop('notes.txt', 'text/plain', b'hello from a file'); await send('Read my notes', [text('Read.')]); check('text files still attach as text', 'hello from a file' in json.dumps(reqs[0]))
         await drop('blob.bin', '', b'\0\1\2\3'); check('other binaries are refused', await pg.locator('.ctxchip').count() == 0)
         await pg.evaluate("DS.store.flush()"); await load(); await pg.evaluate("DS.service('forge.models').select('groq', 'mystery-1')"); await send('After a reload?', [text('Yes.')]); check('pictures survive a reload', any(isinstance(m['content'], list) for m in reqs[0]['messages']))
+        await pg.evaluate("DS.shell.show('settings')"); await pg.wait_for_selector('#st-body[data-ready]')
+        async with pg.expect_download() as dl: await pg.click('text=Export everything')
+        bk = '/tmp/forge-bk.json'; await (await dl.value).save_as(bk); j = json.load(open(bk)); check('a backup holds the pictures but no key', len(j['images']) == 1 and 'gsk_test' not in open(bk).read(), list(j))
+        c2 = await b.new_context(viewport={'width': 390, 'height': 844}); p2 = await c2.new_page(); await p2.goto('file://' + os.path.abspath(sys.argv[1])); await p2.wait_for_function('window.DS && DS.ready'); await p2.evaluate("DS.shell.show('settings')"); await p2.wait_for_selector('#st-body[data-ready]')
+        async with p2.expect_file_chooser() as fc: await p2.click('button:text-is("Import")')
+        async with p2.expect_navigation(): await (await fc.value).set_files(bk)
+        await p2.wait_for_function('window.DS && DS.ready'); check('and restores them elsewhere', await p2.evaluate("async () => { const m = DS.store.activeThread().messages.find(x => x.attachments); return (await DS.images.url(m.attachments[0])).startsWith('data:image/'); }")); await c2.close(); await pg.evaluate("DS.shell.show('thread')")
         n = await pg.evaluate("async () => { const a = DS.store.state.meta.images.length; DS.store.removeThread(DS.store.activeThread().id); await DS.images.gc(); return [a, DS.store.state.meta.images.length]; }"); check('deleting the thread frees them', n == [1, 0], n)
         # edit + versions
         await pg.evaluate("DS.store.newThread()"); await send('first question', [text('answer one')]); await send('second question', [text('answer two')])
