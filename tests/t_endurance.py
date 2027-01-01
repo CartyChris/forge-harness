@@ -85,6 +85,10 @@ async def main():
         await pg.evaluate("async () => { await window.__p; }"); r = await pg.evaluate(LAST)
         check('a message typed mid-run reaches the next step', stop_visible and any('use French please' in str(m.get('content')) for m in reqs[1]['messages']) and 'steer' in r['parts'] and await pg.input_value('#cmp-ta') == '', (stop_visible, r))
         check('it shows as read', 'read by the agent' in await pg.inner_text('.steered'))
+        back = await pg.evaluate('DS.store.activeThread().id')
+        r2 = await pg.evaluate("""async () => { const A = DS.agent, t = DS.store.newThread('steer'); const msg = { id: 'm', parts: [] }; A.active.set(t.id, { msg, queue: [] }); const o = {}; const real = DS.kernel.hooks; DS.kernel.hooks = async (e, p) => e === 'user:message' ? (/deny/.test(p.text) ? { block: 'policy' } : Object.assign(p, { text: p.text.replace('sk-secret', '[removed]') })) : real.call(DS.kernel, e, p); try { await A.steer(t, 'deny this'); o.deny = 'sent'; } catch (e) { o.deny = e.message; } o.n = msg.parts.length; o.ok = await A.steer(t, 'key sk-secret'); o.q = A.active.get(t.id).queue[0].text; o.part = msg.parts[0].text; DS.kernel.hooks = real; A.active.delete(t.id); return o; }""")
+        check('a message typed mid-run passes the same checks as any other', 'policy' in r2['deny'] and r2['n'] == 0 and r2['ok'] is True and r2['q'] == r2['part'] == 'key [removed]', r2)
+        await pg.evaluate('id => DS.store.setActive(id)', back)
         # 8. closed page: a quota pause resumes by itself, other cut-off runs offer Continue
         await run('Write a last note', [tool('fs_write', {'path': '/z.md', 'content': '1'}) + DONE, (429, '{}', {'retry-after': '5'}), text('Back again.') + DONE], wait=False)
         await pg.wait_for_selector('.waiting'); await pg.wait_for_timeout(700); await load()

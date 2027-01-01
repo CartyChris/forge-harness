@@ -63,7 +63,7 @@ DS.plugin({
     }
 
     /* ---------- add / remove ---------- */
-    const clean = n => String(n || '').replace(/^.*[\\/]/, '').replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, ''); const slug = s => s.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'model';
+    const clean = n => String(n || '').replace(/^.*[\\/]/, '').replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, ''); const slug = s => s.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').replace(/^(.{44}).{17,}$/, (s, a) => a + '-' + DS.hash(s)) || 'model'; /* long names keep a fingerprint, so parts of one split model never share a file */
     async function room(size) { try { if (navigator.storage.persist) navigator.storage.persist().catch(() => {}); const e = await navigator.storage.estimate(); if (e && e.quota && e.quota - e.usage < size) throw Object.assign(new Error('Not enough room in this browser: the model needs ' + DS.fmtBytes(size) + ' and ' + DS.fmtBytes(Math.max(0, e.quota - e.usage)) + ' is free.'), { noRoom: true }); } catch (e) { if (e.noRoom) throw e; } }
     async function guard(label, fn) { if (busy) throw new Error('Still adding ' + busy.label + '. Wait for it or cancel it first.'); busy = { label, pct: 0, ac: new AbortController() }; ctx.emit('gguf:change', {}); try { return await fn(busy); } finally { busy = null; ctx.emit('gguf:change', {}); } }
     const tick = (b, n, t) => { const p = t ? Math.floor(n * 100 / t) : 0; if (p !== b.pct || !t) { b.pct = p; b.got = n; ctx.emit('gguf:progress', b); } };

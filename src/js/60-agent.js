@@ -288,7 +288,10 @@ const Agent = DS.agent = {
   canResume(thread) { const m = thread && thread.messages[thread.messages.length - 1]; return !!(m && m.role === 'assistant' && m.api && !this.isRunning(thread) && (m.meta.error || m.meta.aborted || m.meta.interrupted || m.meta.limit) && m.meta.provider !== 'local'); },
   resume(thread) { return this.run(thread, '', { resume: true }); },
   /* say something while the agent works: it is read before the next step */
-  steer(thread, text, ctx) { const r = this.active.get(thread.id); if (!r || !text) return false; const part = { type: 'steer', text, ts: now() }; r.msg.parts.push(part); r.queue.push({ text, ctx, part }); if (r.wake && thread.paused && thread.paused.kind !== 'quota') r.wake(); DS.bus.emit('msg:update', { thread, msg: r.msg }); return true; },
+  async steer(thread, text, ctx) { let r = this.active.get(thread.id); if (!r || !text) return false;
+    /* the same checks as a normal message: hooks may refuse it or take secrets out, before it is stored or sent */
+    const h = await DS.kernel.hooks('user:message', { thread, text, steer: true }); if (h && h.block) throw new Error('not sent: ' + h.block); if (h && typeof h.text === 'string') text = h.text; if (this.active.get(thread.id) !== r || !text) return false;
+    const part = { type: 'steer', text, ts: now() }; r.msg.parts.push(part); r.queue.push({ text, ctx, part }); if (r.wake && thread.paused && thread.paused.kind !== 'quota') r.wake(); DS.bus.emit('msg:update', { thread, msg: r.msg }); return true; },
   /* runs cut off by a closed tab or a crash: mark them, and pick up the ones that were only waiting for quota */
   async recover() {
     const busy = await DS.sync.busy();

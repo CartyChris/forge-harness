@@ -272,7 +272,8 @@ const TV = DS.threadView = {
       if (textOverride != null || /^\/\S/.test(text)) { if (textOverride == null) ui.toast('Commands wait until this run ends. Plain text is passed to the agent right away.', 'warn'); return; }
       if (this.ctx.some(c => c.image)) { ui.toast('Pictures wait until this run ends', 'warn'); return; }
       const ctx = this.ctx.length ? this.ctx.map(c => '### Attached: ' + c.name + '\n```\n' + String(c.text).slice(0, 30000) + '\n```').join('\n\n') : undefined;
-      if (DS.agent.steer(th0, text || '(see attached context)', ctx)) { this.ta.value = ''; this.ta.style.height = 'auto'; this.ctx = []; this.renderCtx(); this.stick = true; this.acClose(); this.syncSend(); } return;
+      if (this._steering) return; this._steering = true; let ok = false; const was = this.ta.value; try { ok = await DS.agent.steer(th0, text || '(see attached context)', ctx); } catch (e) { ui.toast(e.message, 'warn', 5000); } finally { this._steering = false; }
+      if (ok) { this.ta.value = this.ta.value.startsWith(was) ? this.ta.value.slice(was.length).trimStart() : this.ta.value; this.ta.style.height = 'auto'; this.ctx = []; this.renderCtx(); this.stick = true; this.acClose(); this.syncSend(); } return;
     }
     const th = th0 || Store.newThread(); this.acClose(); const pics = this.ctx.filter(c => c.image).map(c => c.image), docs = this.ctx.filter(c => !c.image);
     const cm = text.match(/^\/(\S+)\s*([\s\S]*)$/);

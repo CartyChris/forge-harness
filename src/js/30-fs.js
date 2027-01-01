@@ -12,7 +12,7 @@ const patchText = (text, old, neu, all) => {
   if (n > 1) throw new Error('`old` matches ' + n + ' places; add context or set replace_all');
   const eol = /\r\n/.test(text) ? '\r\n' : '\n'; const T = text.split(/\r?\n/); let O = String(old).split(/\r?\n/), N = String(neu).split(/\r?\n/);
   while (O.length > 1 && !O[0].trim()) { O.shift(); if (N.length && !N[0].trim()) N.shift(); } while (O.length > 1 && !O[O.length - 1].trim()) { O.pop(); if (N.length > 1 && !N[N.length - 1].trim()) N.pop(); }
-  const tries = [['spaces', s => s.replace(/\s+$/, '')], ['indent', s => s.trim().replace(/\s+/g, ' ')]];
+  const tries = [['spaces', s => s.replace(/\s+$/, '')], ['indent', s => s.trim()]];
   if (O.join('').trim().length > 2) for (const [how, f] of tries) {
     const o = O.map(f), at = []; for (let i = 0; i + o.length <= T.length; i++) { let k = 0; while (k < o.length && f(T[i + k]) === o[k]) k++; if (k === o.length) { at.push(i); i += o.length - 1; } }
     if (at.length > 1 && !all) throw new Error('`old` matches ' + at.length + ' places; add context or set replace_all'); if (!at.length) continue;
