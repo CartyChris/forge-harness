@@ -58,6 +58,7 @@ DS.openaiProvider = {
   async stream({ messages, tools, model, signal, onDelta, temperature }) {
     const s = Store.settings(); const base = s.baseUrl.replace(/\/+$/, '');
     if (!/deepseek/i.test(base)) messages = messages.map(m => m && m.reasoning_content !== undefined ? (({ reasoning_content, ...r }) => r)(m) : m);
+    messages = messages.map(m => m && m.native ? (({ native, ...r }) => r)(m) : m);
     const body = { model, messages, stream: true, stream_options: { include_usage: true } };
     if (!/reasoner|o1|o3|r1/i.test(model) && temperature != null) body.temperature = temperature;
     if (tools && tools.length) { body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })); body.tool_choice = 'auto'; }

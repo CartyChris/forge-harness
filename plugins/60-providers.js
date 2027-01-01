@@ -35,7 +35,7 @@ DS.plugin({
     const markStatus = (pid, ok, msg) => { status[pid] = { ok: !!ok, ts: Date.now(), msg: String(msg || '').slice(0, 140) }; ctx.data.set('status', status); };
     let healthInfo = null;
     const lfOf = m => !!(m && (m.lessFiltered || FP_LF.test(m.id || '')));
-    const modelsOf = id => { const L = live[id]; const base = (FP_CAT[id].models || []).map(m => typeof m === 'string' ? ({ id: m, label: m, free: /:free$/.test(m) || undefined }) : Object.assign({ label: m.id }, m)); if (!L || !L.length) return base; const seen = new Set(L.map(x => x.id)); return L.concat(base.filter(b => !seen.has(b.id))); };
+    const modelsOf = id => { const L = live[id]; const base = (FP_CAT[id].models || []).map(m => typeof m === 'string' ? ({ id: m, label: m, free: /:free$/.test(m) || undefined }) : Object.assign({ label: m.id }, m)); if (!L || !L.length) return base; if (FP_CAT[id].liveOnly) return L; const seen = new Set(L.map(x => x.id)); return L.concat(base.filter(b => !seen.has(b.id))); };
 
     /* ---------- gateway ---------- */
     const gateway = {
@@ -119,7 +119,7 @@ DS.plugin({
 
     /* ---------- request body + steering ---------- */
     function buildBody(pid, model, messages, tools, mode, temperature) {
-      const C = FP_CAT[pid];
+      const C = FP_CAT[pid]; messages = messages.map(m => m && m.native ? (({ native, ...r }) => r)(m) : m);
       /* reasoning_content is required back by DeepSeek thinking+tools, and rejected or wasted elsewhere */
       if (!C.thinking) messages = messages.map(m => m && m.reasoning_content !== undefined ? (({ reasoning_content, ...r }) => r)(m) : m);
       const body = { model, messages, stream: true };
@@ -210,6 +210,88 @@ DS.plugin({
       return { content, reasoning, toolCalls, usage };
     }
 
+    /* ---------- OpenAI Responses API ----------
+       OpenAI's own docs (developers.openai.com, GPT-6.2 guide and GPT-6 Luna page, read 2027-01-01): GPT-6.2 models take tools only through
+       /v1/responses, and GPT-6 takes them through Chat Completions only with reasoning switched off. So every reasoning model of a
+       provider marked responses:true goes here. Encrypted reasoning items come back to the same model within a run (store:false). */
+    const respQuirks = {}; /* provider|model → {summary:false, encrypted:false, stream:false, effort:false} learned from 400s this session */
+    const isReasoner = id => /^(gpt-[5-9]|gpt-\d\d|o[1-9]\b|codex|chat-latest)/i.test(String(id || '').replace(/^.*\//, '').replace(/^ft:/, ''));
+    function respInput(messages, model) {
+      const input = [];
+      for (const m of messages) {
+        const text = typeof m.content === 'string' ? m.content : (m.content || []).map(p => p.text || '').join('\n');
+        if (m.role === 'system') input.push({ role: 'developer', content: text });
+        else if (m.role === 'tool') input.push({ type: 'function_call_output', call_id: m.tool_call_id, output: text });
+        else if (m.role === 'assistant') {
+          const nat = m.native && m.native.model === model && Array.isArray(m.native.items) ? m.native.items : null;
+          if (nat) { input.push(...nat); continue; }
+          if (text) input.push({ role: 'assistant', content: [{ type: 'output_text', text }] });
+          (m.tool_calls || []).forEach(tc => input.push({ type: 'function_call', call_id: tc.id, name: tc.function.name, arguments: tc.function.arguments || '{}' }));
+        } else input.push({ role: 'user', content: Array.isArray(m.content) ? m.content.map(p => p.type === 'image_url' ? { type: 'input_image', image_url: p.image_url && p.image_url.url || p.image_url } : { type: 'input_text', text: p.text || '' }) : text });
+      }
+      return input;
+    }
+    function respBody(pid, model, messages, tools, effort) {
+      const q = respQuirks[pid + '|' + model] || {}; const body = { model, input: respInput(messages, model), store: false, stream: q.stream !== false };
+      if (tools && tools.length) { body.tools = tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters || { type: 'object', properties: {} }, strict: false })); body.tool_choice = 'auto'; }
+      if (q.encrypted !== false) body.include = ['reasoning.encrypted_content'];
+      let st = null; try { const s = DS.service('forge.steering'); st = s && s.get ? s.get() : null; } catch (_) {}
+      const think = !!(DS.store.state.toggles && DS.store.state.toggles.think); const eff = effort || (think ? 'high' : '') || (st && (st.reasoning_effort || st.reasoningEffort)) || '';
+      if (q.effort !== false) { body.reasoning = {}; if (eff) body.reasoning.effort = eff; if (q.summary !== false) body.reasoning.summary = 'auto'; if (!Object.keys(body.reasoning).length) delete body.reasoning; }
+      if (st) { if (st.max_tokens) body.max_output_tokens = st.max_tokens; if (st.tool_choice && body.tools && typeof st.tool_choice === 'string') body.tool_choice = st.tool_choice; if (st.parallel_tool_calls != null && st.parallel_tool_calls !== '' && body.tools) body.parallel_tool_calls = !!st.parallel_tool_calls; if (st.verbosity) body.text = { verbosity: st.verbosity }; }
+      return body;
+    }
+    async function readResponses(res, onDelta, meta) {
+      let content = '', reasoning = '', usage = null, final = null, sumPart = false; const items = [], names = {};
+      const done = r => { final = r || final; if (r && r.model) meta.resolved = r.model; const u = r && r.usage; if (u) usage = { prompt_tokens: u.input_tokens || 0, completion_tokens: u.output_tokens || 0, total_tokens: u.total_tokens || 0, cached_tokens: u.input_tokens_details && u.input_tokens_details.cached_tokens, reasoning_tokens: u.output_tokens_details && u.output_tokens_details.reasoning_tokens }; };
+      const fail = er => { throw streamError(er || { message: 'the response failed' }, meta.name); };
+      const handle = j => {
+        const t = j.type || '';
+        if (t === 'response.output_text.delta' || t === 'response.refusal.delta') { if (j.delta) { content += j.delta; onDelta && onDelta({ content: j.delta }); } }
+        else if (t === 'response.reasoning_summary_text.delta' || t === 'response.reasoning_text.delta') { if (j.delta) { const d = (sumPart && reasoning ? '\n\n' : '') + j.delta; sumPart = false; reasoning += d; onDelta && onDelta({ reasoning: d }); } }
+        else if (t === 'response.reasoning_summary_part.added') sumPart = true;
+        else if (t === 'response.output_item.added') { if (j.item && j.item.type === 'function_call') { names[j.item.id] = j.item.name; onDelta && onDelta({ toolDelta: { index: j.output_index || 0, name: j.item.name } }); } }
+        else if (t === 'response.function_call_arguments.delta') onDelta && onDelta({ toolDelta: { index: j.output_index || 0, name: names[j.item_id] || '' } });
+        else if (t === 'response.output_item.done') { if (j.item) items[j.output_index != null ? j.output_index : items.length] = j.item; }
+        else if (t === 'response.completed' || t === 'response.incomplete') done(j.response);
+        else if (t === 'response.failed') fail((j.response && j.response.error) || j);
+        else if (t === 'error') fail(j.error || j);
+        else if (j.object === 'response') { done(j); (j.output || []).forEach((it, i) => { items[i] = it; }); if (j.status === 'failed') fail(j.error); }
+      };
+      const obj = s => { try { const j = JSON.parse(s); return j && typeof j === 'object' ? j : null; } catch (_) { return null; } };
+      if (/json/.test((res.headers && res.headers.get('content-type')) || '') || !res.body || !res.body.getReader) { const j = obj(await res.text()); if (j && j.error) fail(j.error); if (j) handle(j); }
+      else {
+        const rd = res.body.getReader(), dec = new TextDecoder(); let buf = '', data = '';
+        const line = l => { if (!l.trim()) { const j = data && obj(data); data = ''; if (j) handle(j); return; } const m = /^data:\s?(.*)$/.exec(l); if (m && m[1] !== '[DONE]') { data = data ? data + '\n' + m[1] : m[1]; const j = obj(data); if (j) { data = ''; handle(j); } } };
+        try { for (;;) { const r = await rd.read(); buf += r.done ? dec.decode() : dec.decode(r.value, { stream: true }); let m; while ((m = /\r\n|\n|\r(?!$)/.exec(buf))) { const l = buf.slice(0, m.index); buf = buf.slice(m.index + m[0].length); line(l); } if (r.done) { if (buf) line(buf); line(''); break; } } }
+        finally { try { rd.cancel().catch(() => {}); } catch (_) {} }
+        if (!final && (content || items.length)) { const e = new Error(meta.name + ': the stream ended early (network).'); e.status = 502; e.inStream = true; throw e; }
+      }
+      const list = items.filter(Boolean); if (!content) { content = list.filter(i => i.type === 'message').map(i => (i.content || []).map(c => c.text || c.refusal || '').join('')).join('\n'); if (content && onDelta) onDelta({ content }); }
+      const toolCalls = list.filter(i => i.type === 'function_call').map(i => ({ id: i.call_id || i.id, name: i.name, args: DS.safeJSON(i.arguments), raw: i.arguments || '{}' }));
+      if (final && final.status === 'incomplete' && !toolCalls.length) meta.incomplete = (final.incomplete_details && final.incomplete_details.reason) || 'cut short';
+      const clean = list.filter(i => ['reasoning', 'message', 'function_call'].includes(i.type)).map(({ status, ...i }) => i);
+      return { content, reasoning, toolCalls, usage, clean };
+    }
+    async function goResponses(pid, model, messages, tools, signal, onDelta, headers, quiet, base) {
+      const C = FP_CAT[pid], url = C.base.replace(/\/+$/, '') + '/responses', qk = pid + '|' + model;
+      for (let turn = 0; ; turn++) {
+        const body = respBody(pid, model, messages, tools, base.effort); const h = Object.assign({}, headers, { Accept: body.stream ? 'text/event-stream' : 'application/json' });
+        const res = await gateway.fetch(url, { method: 'POST', headers: h, body: JSON.stringify(body), signal }, { direct: true, pid, local: !!C.local });
+        if (!res.ok) {
+          const e = await httpError(res, pid); const b = String(e.body || ''); const q = respQuirks[qk] || (respQuirks[qk] = {});
+          /* accounts and models differ: drop the one thing the server objects to, once each */
+          const off = res.status === 400 && turn < 5 && (/summar/i.test(b) && q.summary !== false ? 'summary' : /encrypted/i.test(b) && q.encrypted !== false ? 'encrypted' : /verified to stream|stream.{0,30}(not|unsupported)/i.test(b) && q.stream !== false ? 'stream' : /reasoning/i.test(b) && q.effort !== false ? 'effort' : '');
+          if (off) { q[off] = false; DS.kernel.log('info', 'providers', model + ': asking again without ' + off); continue; }
+          markStatus(pid, false, e.message); throw e;
+        }
+        const meta = { name: C.name }; const out = await readResponses(res, onDelta, meta);
+        if (!quiet && !out.content.trim() && !out.reasoning.trim() && !out.toolCalls.length) { const e = new Error(C.name + ': empty reply' + (meta.incomplete ? ' (' + meta.incomplete + ')' : '') + '.'); e.status = 502; e.emptyReply = true; throw e; }
+        markStatus(pid, true, (meta.resolved || model) + ' via Responses, ' + (res._route || C.route)); base.identity(Object.assign(base.id, { resolvedModel: meta.resolved || model, route: res._route || C.route, gateway: res._gateway || '' }));
+        if (out.toolCalls.length) out.native = { model, items: out.clean }; delete out.clean; return out;
+      }
+    }
+
     /* ---------- identity ---------- */
     const setIdentityReal = o => setIdentity(o); function setIdentity(o) { identity = Object.assign({}, identity, o, { ts: Date.now() }); ctx.emit('models:identity', identity); DS.bus.emit('status:refresh'); }
     function identityAnswer(id) {
@@ -229,7 +311,7 @@ DS.plugin({
     }
 
     /* ---------- the stream function per provider ---------- */
-    async function streamFor(pid, { messages, tools, signal, onDelta, temperature, forceModel, quiet }) {
+    async function streamFor(pid, { messages, tools, signal, onDelta, temperature, forceModel, quiet, effort }) {
       const setIdentity = quiet ? () => {} : setIdentityReal;  /* quiet: background calls (IDE autocomplete) never change the "current model" readout */
       const C = FP_CAT[pid]; const sl = sel(); const model = forceModel || (sl.provider === pid && sl.model) || C.defaultModel || (C.models || [])[0] || (live[pid] && live[pid][0] && live[pid][0].id);
       if (!C.keyless && !C.keyOptional && !keys()[pid] && !gateway.serverKey(pid)) { keyToast(pid, C); throw new Error(C.name + ': no API key. Open the Model picker (/model) and paste your key' + (C.signup ? '. Get free key ↗ ' + C.signup : '') + '.'); }
@@ -257,6 +339,10 @@ DS.plugin({
         const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
         if (k) headers.Authorization = 'Bearer ' + k;
         if (C.headers) Object.assign(headers, C.headers);
+        if (C.responses && isReasoner(model) && !C.noResponses) {
+          try { return await goResponses(pid, model, messages, m === 'none' ? null : tools, signal, onDelta, headers, quiet, { id: base, identity: setIdentity, effort }); }
+          catch (e) { if (e.status === 404 && !/model/i.test(e.body || '')) C.noResponses = true; else throw e; } /* a proxy without /responses: use Chat Completions */
+        }
         if (C.stream === false) { body.stream = false; delete body.stream_options; headers.Accept = 'application/json'; }
         if (pid === 'openrouter') { headers['HTTP-Referer'] = isOrigin() ? location.origin : 'https://forge.local/'; headers['X-Title'] = 'Forge'; }
         const urls = C.endpoints || [C.endpoint]; let lastErr = null;
@@ -312,7 +398,7 @@ DS.plugin({
       let r; try { r = await gateway.fetch(url, { method: 'GET', headers: h }, { pid, local: !!C.local }); } catch (e) { markStatus(pid, false, e.message); throw e; }
       if (!r.ok) { const e = await httpError(r, pid); markStatus(pid, false, e.message); throw e; }
       const j = await r.json(); const arr = Array.isArray(j) ? j : (j.data || j.models || []);
-      live[pid] = arr.map(m => typeof m === 'string' ? { id: m } : { id: String(m.id || m.name || m.model || '').replace(/^models\//, ''), context: m.context_length || m.context_window, owner: m.owned_by }).filter(m => m.id).map(m => Object.assign(m, { label: m.id }));
+      live[pid] = arr.filter(m => !C.modelFilter || C.modelFilter.test(typeof m === 'string' ? m : String(m.id || ''))).map(m => typeof m === 'string' ? { id: m } : { id: String(m.id || m.name || m.model || '').replace(/^models\//, ''), context: m.context_length || m.context_window, owner: m.owned_by }).filter(m => m.id).map(m => Object.assign(m, { label: m.id }));
       verified[pid] = Date.now(); ctx.data.set('verified', verified); ctx.data.set('live', live); markStatus(pid, true, 'discovered ' + live[pid].length + ' models via ' + (r._route || 'direct')); ctx.emit('models:change', {});
       return pid + ':' + live[pid].length;
     }
@@ -497,7 +583,7 @@ DS.plugin({
     function setKey(pid, key) { const k = keys(); if (key) k[pid] = String(key).trim(); else delete k[pid]; ctx.data.set('keys', k); ctx.emit('models:change', {}); }
 
     ctx.provide('forge.models', { identity: () => Object.assign({}, identity), setIdentity: o => setIdentityReal(Object.assign({ gateway: '', ts: Date.now() }, o)), catalog, select, refresh, discover, setKey, hasKey: pid => !!keys()[pid], openPicker, identityAnswer: () => identityAnswer(), wantsIdentity, status: () => JSON.parse(JSON.stringify(status)), favs, recent, custom: { list: () => customs().map(c => Object.assign({}, c)), add: addCustom, remove: removeCustom } });
-    ctx.provide('forge.providers.core', { toolPrompt, parsePromptTools, flattenForPrompt, register: (pid, spec, owner) => regProvider(pid, spec, owner), discover, streamFor, readSSE, gateway: { fetch: (u, i, o) => gateway.fetch(u, i, o || {}), info: () => gateway.info() }, hasKey: pid => !!keys()[pid], setKey, select, openPicker, catalog, markStatus, has: pid => !!FP_CAT[pid], spec: pid => FP_CAT[pid] ? Object.assign({}, FP_CAT[pid], { models: modelsOf(pid) }) : null, ids: () => Object.keys(FP_CAT), lessFiltered: m => lfOf(typeof m === 'string' ? { id: m } : m), hasModel: pid => !!modelFor(pid) });
+    ctx.provide('forge.providers.core', { toolPrompt, parsePromptTools, flattenForPrompt, register: (pid, spec, owner) => regProvider(pid, spec, owner), discover, streamFor, readSSE, gateway: { fetch: (u, i, o) => gateway.fetch(u, i, o || {}), info: () => gateway.info() }, hasKey: pid => !!keys()[pid], setKey, select, openPicker, catalog, markStatus, has: pid => !!FP_CAT[pid], spec: pid => FP_CAT[pid] ? Object.assign({}, FP_CAT[pid], { models: modelsOf(pid) }) : null, ids: () => Object.keys(FP_CAT), lessFiltered: m => lfOf(typeof m === 'string' ? { id: m } : m), hasModel: pid => !!modelFor(pid), modelFor });
 
     const curLabel = () => { const sp = S().forceSim ? 'sim' : S().provider; return FP_CAT[sp] ? sp + '/' + sel().model : (sp === 'openai' ? ((S().models && S().models.executor) || 'openrouter/auto') : 'sim'); };
     ctx.status({ id: 'fp-model', align: 'right', text: () => '⬡ ' + curLabel(), onClick: openPicker });

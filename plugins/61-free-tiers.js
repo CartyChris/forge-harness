@@ -14,7 +14,7 @@ const FT_LIST = [
   { id: 'sambanova', name: 'SambaNova Cloud', base: 'https://api.sambanova.ai/v1', signup: 'https://cloud.sambanova.ai/apis', tools: 'prompt' },
   { id: 'github', name: 'GitHub Models', base: 'https://models.github.ai/inference', discover: 'https://models.github.ai/catalog/models', signup: 'https://github.com/settings/tokens', ph: 'github_pat_... (models:read)', tools: 'prompt', note: 'Uses a GitHub token with models scope; ids look like publisher/model.' },
   { id: 'xai', name: 'xAI (Grok)', base: 'https://api.x.ai/v1', signup: 'https://console.x.ai/', ph: 'xai-...', tools: 'native', freeTier: false },
-  { id: 'openai', name: 'OpenAI', base: 'https://api.openai.com/v1', signup: 'https://platform.openai.com/api-keys', ph: 'sk-...', tools: 'native', freeTier: false, pid: 'openai-api', note: 'Paid API. Registered as openai-api (core "openai" = DeepSeek slot).' }
+  { id: 'openai', name: 'OpenAI', base: 'https://api.openai.com/v1', signup: 'https://platform.openai.com/api-keys', ph: 'sk-...', tools: 'native', freeTier: false, pid: 'openai-api', responses: true, modelFilter: /^(?!.*(embed|whisper|tts|dall-e|moderation|image|audio|realtime|transcribe|sora|babbage|davinci|instruct))/i, models: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'], note: 'Paid API, registered as openai-api. Reasoning models go through the Responses API, which OpenAI requires for tools on GPT-6.2. Starter ids: developers.openai.com model list, read 2027-01-01; Discover loads what your key can use.' }
 ];
 const FT_LOCAL = [
   { id: 'ollama', name: 'Ollama (local)', base: 'http://localhost:11434/v1', hint: 'Start with OLLAMA_ORIGINS=* ollama serve, then ollama pull <model>.' },
@@ -32,7 +32,7 @@ DS.plugin({
       if (!alive || !core) return;
       FT_LIST.forEach((p, i) => {
         const pid = p.pid || p.id; if (core.has(pid)) return;
-        core.register(pid, { name: p.name, base: p.base, endpoint: p.base + '/chat/completions', discover: p.discover || p.base + '/models', models: (p.models || []).map(id => ({ id, tools: p.tools === 'native' })), thinking: !!p.thinking, keyless: false, freeTier: p.freeTier !== false, route: 'direct', tools: p.tools || 'prompt', sampling: true, signup: p.signup, ph: p.ph, verifyByDiscovery: true, tag: 'unverified', order: 60 + i,
+        core.register(pid, { name: p.name, base: p.base, endpoint: p.base + '/chat/completions', discover: p.discover || p.base + '/models', models: (p.models || []).map(id => ({ id, tools: p.tools === 'native' })), thinking: !!p.thinking, responses: !!p.responses, liveOnly: !!p.responses, modelFilter: p.modelFilter, keyless: false, freeTier: p.freeTier !== false, route: 'direct', tools: p.tools || 'prompt', sampling: true, signup: p.signup, ph: p.ph, verifyByDiscovery: true, tag: 'unverified', order: 60 + i,
           note: (p.freeTier !== false ? '' : 'Key required. ') + (p.note || '') + ' Route direct → automatic gateway fallback on network/CORS failure.' }, ctx);
       });
       FT_LOCAL.forEach((p, i) => {

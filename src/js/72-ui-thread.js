@@ -66,7 +66,7 @@ const TV = DS.threadView = {
     const wk = $('.wk', n), steps = $('.steps', n), fin = $('.final', n), tail = $('.tail', n);
     const parts = m.parts; let lastTool = -1; parts.forEach((p, i) => { if (p.type === 'tool') lastTool = i; });
     const stepParts = [], finParts = [], tailParts = [];
-    parts.forEach((p, i) => { if (p.type === 'critic' || p.type === 'error') tailParts.push([p, i]); else if (p.type === 'tool' || i < lastTool) stepParts.push([p, i]); else finParts.push([p, i]); });
+    parts.forEach((p, i) => { if (p.type === 'critic' || p.type === 'error') tailParts.push([p, i]); else if (p.type === 'tool' || (i < lastTool && p.type !== 'steer')) stepParts.push([p, i]); else finParts.push([p, i]); });
     const hasSteps = stepParts.length > 0; const open = n._open != null ? n._open : running; n.classList.toggle('steps-open', open);
     const dur = (m.meta.endedAt || now()) - m.meta.startedAt; const nTools = parts.filter(p => p.type === 'tool').length;
     wk.className = 'wk' + (hasSteps ? ' worked' + (open ? ' open' : '') : ''); wk.style.display = hasSteps ? 'flex' : 'none';
@@ -103,6 +103,17 @@ const TV = DS.threadView = {
     }
     if (p.type === 'critic') { node.className = 'crit'; node.innerHTML = '<b>Critic</b><div></div>'; $('div', node).innerHTML = DS.render.inline(p.text); return; }
     if (p.type === 'tool') return this.renderTool(node, p, m);
+    if (p.type === 'wait') return this.renderWait(node, p, m);
+    if (p.type === 'steer') { if (!node._b) { node._b = true; node.className = 'steered'; node.innerHTML = '<div class="bubble"></div><span class="xs muted"></span>'; $('.bubble', node).textContent = p.text; } $('span', node).textContent = p.unused ? 'not read: the run had ended' : p.seen ? 'read by the agent' : 'will be read before the next step'; return; }
+    const own = DS.kernel.list('messagePart').find(x => x.type === p.type); if (own) { try { own.render(node, p, m, Store.activeThread()); } catch (e) { node.textContent = ''; DS.kernel.log('error', own.__owner || 'part', p.type + ' part: ' + e.message); } }
+  },
+  /* a pause the person can see, shorten or end */
+  renderWait(node, p, m) {
+    if (p.done || m.meta.endedAt) { if (node._s === 'd') return; node._s = 'd'; clearInterval(node._iv); const ms = (p.done || m.meta.endedAt) - p.from; node.className = 'waited'; node.textContent = ms > 1500 ? 'Waited ' + DS.fmtDur(ms) + ' (' + ({ quota: 'free quota', retry: 'provider busy', drop: 'connection dropped' }[p.kind] || 'pause') + '), then went on.' : ''; return; }
+    if (node._s === 'w') return; node._s = 'w'; node.className = 'waiting'; node.setAttribute('role', 'status');
+    node.innerHTML = '<div><b>' + ({ quota: 'Free quota used up for now', retry: 'The provider is not answering', drop: 'The connection dropped' }[p.kind] || 'Paused') + '</b><span data-t></span></div><p></p><div class="row"><button class="btn sm pri" data-now>Try now</button><button class="btn sm" data-models>Pick another model</button></div>';
+    $('p', node).textContent = p.kind === 'drop' ? '' : p.reason; const tick = () => { const s = Math.max(0, Math.ceil((p.until - now()) / 1000)); const t = $('[data-t]', node); if (t) t.textContent = s > 3600 ? 'goes on at ' + new Date(p.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'goes on in ' + (s >= 60 ? Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : s + ' s'); if (!node.isConnected) clearInterval(node._iv); };
+    tick(); node._iv = setInterval(tick, 1000); $('[data-now]', node).onclick = () => DS.endure.wake(Store.activeThread()); $('[data-models]', node).onclick = () => { const M = DS.service('forge.models'); if (M) M.openPicker(); else DS.shell.show('settings'); };
   },
   renderTool(node, p, m) {
     const def = DS.agent.tool(p.name) || {}; if (!node._b) { node._b = true; node.className = 'tcall'; node.innerHTML = '<div class="tc-h"><span class="st"></span><span class="nm"></span><span class="sm"></span><span class="ico muted">' + DS.icons.chev + '</span></div><div class="tc-b"></div>'; $('.tc-h', node).onclick = () => { node.classList.toggle('open'); node._open = node.classList.contains('open'); if (node._open) this.fillTool(node, p, def); }; }
@@ -135,14 +146,16 @@ const TV = DS.threadView = {
     const add = (icon, label, fn) => { const b = el('button', { title: label }, DS.icons[icon] + '<span>' + esc(label) + '</span>'); b.onclick = fn; bar.appendChild(b); };
     const text = m.parts.filter(p => p.type === 'text').map(p => p.text).join('\n\n');
     if (text) add('copy', 'Copy', () => util.copy(text));
-    const last = th.messages[th.messages.length - 1] === m; if (last && !DS.agent.isRunning(th)) add('redo', 'Retry', () => this.retry());
+    const last = th.messages[th.messages.length - 1] === m; if (last && DS.agent.canResume(th)) { add('play', 'Continue', () => this.resume()); bar.lastChild.classList.add('go'); }
+    if (last && !DS.agent.isRunning(th)) add('redo', 'Retry', () => this.retry());
     /* plugin actions live behind one ⋯ button so the row never wraps */
     const extra = []; for (const a of DS.kernel.list('messageAction')) { try { if (a.when && !a.when(m)) continue; extra.push({ icon: a.icon && DS.icons[a.icon] ? a.icon : 'sparkle', label: a.label, run: () => a.run(m, { thread: th, toast: ui.toast }) }); } catch (_) {} }
     if (extra.length) { const b = el('button', { class: 'm-more', title: 'More actions', 'aria-label': 'More actions', 'aria-haspopup': 'dialog' }, DS.icons.more); b.onclick = () => ui.menu(extra, 'Message actions'); bar.appendChild(b); }
     const u = m.meta || {}; const mm = $('.mmeta', foot); mm.textContent = '';
     if (u.provider || u.model || u.route) { const route = u.route || (u.provider === 'sim' ? 'sim' : ''); const chip = el('span', { class: 'mchip', title: 'provider · model · route' + (u.gateway ? ' · gateway ' + u.gateway : '') }); chip.textContent = [u.provider === 'sim' ? 'offline sim' : (u.providerName || u.provider), u.provider === 'sim' ? '' : (u.resolvedModel || u.model), route].filter(Boolean).join(' · '); mm.appendChild(chip); }
-    mm.appendChild(document.createTextNode(' ' + [DS.fmtDur((u.endedAt || now()) - (u.startedAt || now())), u.aborted ? 'stopped' : ''].filter(Boolean).join(' · ')));
+    mm.appendChild(document.createTextNode(' ' + [DS.fmtDur((u.endedAt || now()) - (u.startedAt || now())), u.aborted ? 'stopped' : '', u.interrupted ? (u.resumeAt > now() ? 'goes on at ' + new Date(u.resumeAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'cut off when the page closed') : ''].filter(Boolean).join(' · ')));
   },
+  async resume() { const th = Store.activeThread(); if (!DS.agent.canResume(th)) return; this.stick = true; const p = DS.agent.resume(th); this.syncSend(); try { await p; } catch (e) { ui.toast(e.message, 'err'); } this.syncSend(); },
   retry() {
     const th = Store.activeThread(); if (!th || DS.agent.isRunning(th)) return; let i = th.messages.length - 1; while (i >= 0 && th.messages[i].role !== 'user') i--; if (i < 0) return; const u = th.messages[i]; th.messages.splice(i + 1);
     this.renderAll(); DS.agent.run(th, u.content, { silentUser: true, ctx: u.ctx });
@@ -159,21 +172,23 @@ const TV = DS.threadView = {
   /* ---------- composer ---------- */
   buildComposer() {
     const c = $('#composer', this.root);
-    c.innerHTML = '<div class="cmp"><div class="ac" id="ac"></div><div class="cmp-box"><div class="ctxbar" id="ctxbar"></div><textarea id="cmp-ta" rows="1" placeholder="' + (innerWidth < 480 ? 'Ask Forge…  / or @' : 'Ask Forge…  ( / commands · @ files )') + '" enterkeyhint="send" autocapitalize="sentences"></textarea><div class="cmp-bar"><button class="cmp-btn" id="cmp-plus" aria-label="Add">' + DS.icons.plusChat.replace('M12 9v6M9 12h6', 'M12 9v6M9 12h6') + '</button><span id="pills" class="row wrap" style="gap:6px"></span><span class="sp"></span><button class="cmp-send" id="cmp-send" aria-label="Send" disabled>' + DS.icons.up + '</button></div></div></div>';
-    this.ta = $('#cmp-ta', c); this.sendBtn = $('#cmp-send', c); this.acEl = $('#ac', c);
+    c.innerHTML = '<div class="cmp"><div class="ac" id="ac"></div><div class="cmp-box"><div class="ctxbar" id="ctxbar"></div><textarea id="cmp-ta" rows="1" placeholder="' + (innerWidth < 480 ? 'Ask Forge…  / or @' : 'Ask Forge…  ( / commands · @ files )') + '" enterkeyhint="send" autocapitalize="sentences"></textarea><div class="cmp-bar"><button class="cmp-btn" id="cmp-plus" aria-label="Add">' + DS.icons.plusChat.replace('M12 9v6M9 12h6', 'M12 9v6M9 12h6') + '</button><span id="pills" class="row wrap" style="gap:6px"></span><span class="sp"></span><button class="cmp-send stop" id="cmp-stop" aria-label="Stop" hidden>' + DS.icons.stop + '</button><button class="cmp-send" id="cmp-send" aria-label="Send" disabled>' + DS.icons.up + '</button></div></div></div>';
+    this.ta = $('#cmp-ta', c); this.hint = this.ta.placeholder; this.sendBtn = $('#cmp-send', c); this.acEl = $('#ac', c);
     const grow = () => { this.ta.style.height = 'auto'; this.ta.style.height = Math.min(200, this.ta.scrollHeight) + 'px'; this.syncSend(); this.autocomplete(); };
     this.ta.addEventListener('input', grow);
     this.ta.addEventListener('keydown', e => {
       if (this.acEl.classList.contains('on')) { if (e.key === 'ArrowDown') { e.preventDefault(); this.acMove(1); return; } if (e.key === 'ArrowUp') { e.preventDefault(); this.acMove(-1); return; } if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); this.acPick(); return; } if (e.key === 'Escape') { this.acClose(); return; } }
       const es = Store.settings().enterToSend; const desktop = !DS.isNarrow() && !('ontouchstart' in window); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); this.submit(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (es === 'always' || (es !== 'never' && desktop))) { e.preventDefault(); this.submit(); }
     });
-    this.sendBtn.onclick = () => { const th = Store.activeThread(); if (th && DS.agent.isRunning(th)) DS.agent.stop(th); else this.submit(); };
+    this.sendBtn.onclick = () => { const th = Store.activeThread(); if (th && DS.agent.isRunning(th) && !this.ta.value.trim()) DS.agent.stop(th); else this.submit(); };
+    $('#cmp-stop', c).onclick = () => { const th = Store.activeThread(); if (th) DS.agent.stop(th); };
+    DS.bus.on('run:end', ({ thread, left }) => { if (left && left.length && thread === Store.activeThread() && !this.ta.value.trim()) { this.ta.value = left.map(q => q.text).join('\n\n'); this.ta.dispatchEvent(new Event('input')); } }); /* typed too late to be read: back into the box, not lost */
     $('#cmp-plus', c).onclick = () => this.plusMenu(); this.renderPills(); this.renderCtx();
   },
-  syncSend() { const th = Store.activeThread(); const run = th && DS.agent.isRunning(th); this.sendBtn.classList.toggle('stop', !!run); this.sendBtn.innerHTML = run ? DS.icons.stop : DS.icons.up; this.sendBtn.disabled = !run && !this.ta.value.trim() && !this.ctx.length; this.sendBtn.setAttribute('aria-label', run ? 'Stop' : 'Send'); },
+  syncSend() { const th = Store.activeThread(); const going = th && DS.agent.isRunning(th), run = going && !this.ta.value.trim(); $('#cmp-stop', this.root).hidden = !going || run; this.ta.placeholder = going ? 'Add something while it works…' : this.hint; this.sendBtn.classList.toggle('stop', !!run); this.sendBtn.innerHTML = run ? DS.icons.stop : DS.icons.up; this.sendBtn.disabled = !run && !this.ta.value.trim() && !this.ctx.length; this.sendBtn.setAttribute('aria-label', run ? 'Stop' : 'Send'); },
   renderPills() {
     const box = $('#pills', this.root); if (!box) return; box.innerHTML = ''; const tg = Store.state.toggles;
-    for (const p of DS.kernel.list('composerPill')) { if (!(p.id in tg)) tg[p.id] = !!p.default; const b = el('button', { class: 'pill' + (tg[p.id] && !p.run ? ' on' : ''), title: p.title || '' }, (p.icon ? DS.icon(p.icon) : '') + esc(p.label)); b.onclick = () => { if (typeof p.run === 'function') { try { p.run(); } catch (e) { DS.kernel.log('error', p.__owner || 'pill', e.message); } return; } tg[p.id] = !tg[p.id]; Store.save(); this.renderPills(); DS.bus.emit('pill:toggle', { id: p.id, on: tg[p.id] }); }; box.appendChild(b); }
+    for (const p of DS.kernel.list('composerPill')) { if (!(p.id in tg)) tg[p.id] = !!p.default; const b = el('button', { class: 'pill' + ((p.on ? p.on() : tg[p.id] && !p.run) ? ' on' : ''), 'data-pill': p.id, 'aria-pressed': p.run && !p.on ? null : String(!!(p.on ? p.on() : tg[p.id])), title: p.title || '' }, (p.icon ? DS.icon(p.icon) : '') + esc(p.label)); b.onclick = () => { if (typeof p.run === 'function') { try { p.run(); } catch (e) { DS.kernel.log('error', p.__owner || 'pill', e.message); } if (p.on) this.renderPills(); return; } tg[p.id] = !tg[p.id]; Store.save(); this.renderPills(); DS.bus.emit('pill:toggle', { id: p.id, on: tg[p.id] }); }; box.appendChild(b); }
   },
   plusMenu() {
     const th = Store.activeThread() || Store.newThread(); const items = DS.kernel.list('composerAction').map(a => ({ icon: a.icon, label: a.label + (a.desc ? ' — ' + a.desc : ''), run: () => a.run(this.cctx()) }));
@@ -196,9 +211,13 @@ const TV = DS.threadView = {
   acPick() { const it = this.ac.items[this.ac.idx]; this.acClose(); if (it) it.apply(); },
   /* ---------- submit ---------- */
   async submit(textOverride) {
-    const th0 = Store.activeThread(); if (th0 && DS.agent.isRunning(th0)) return;
-    const text = (textOverride != null ? textOverride : this.ta.value).trim(); if (!text && !this.ctx.length) return;
+    const th0 = Store.activeThread(); const text = (textOverride != null ? textOverride : this.ta.value).trim(); if (!text && !this.ctx.length) return;
     if (!DS.ready) { if (this._early) return; this._early = true; this.sendBtn.classList.add('wait'); await DS.whenReady; this._early = false; this.sendBtn.classList.remove('wait'); } /* sent while plugins are still arriving: waits for them, then goes out */
+    if (th0 && DS.agent.isRunning(th0)) { /* the agent is busy: pass this on before its next step */
+      if (textOverride != null || /^\/\S/.test(text)) { if (textOverride == null) ui.toast('Commands wait until this run ends. Plain text is passed to the agent right away.', 'warn'); return; }
+      const ctx = this.ctx.length ? this.ctx.map(c => '### Attached: ' + c.name + '\n```\n' + String(c.text).slice(0, 30000) + '\n```').join('\n\n') : undefined;
+      if (DS.agent.steer(th0, text || '(see attached context)', ctx)) { this.ta.value = ''; this.ta.style.height = 'auto'; this.ctx = []; this.renderCtx(); this.stick = true; this.acClose(); this.syncSend(); } return;
+    }
     const th = th0 || Store.newThread(); this.acClose();
     const cm = text.match(/^\/(\S+)\s*([\s\S]*)$/);
     if (cm) { const cmd = DS.kernel.list('command').find(c => c.name === cm[1]); if (cmd) { if (textOverride == null) { this.ta.value = ''; this.ta.style.height = 'auto'; } this.syncSend(); try { await cmd.run(cm[2], this.cctx()); } catch (e) { ui.toast('/' + cmd.name + ' failed: ' + e.message, 'err'); DS.kernel.log('error', cmd.__owner || 'command', e.message); } return; } }

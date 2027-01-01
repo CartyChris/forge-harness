@@ -16,10 +16,10 @@ const Agent = DS.agent = {
   accept(thread, path) { if (thread.changes) delete thread.changes[path]; Store.save(); DS.bus.emit('changes:update', thread); },
   answer(partId, text) { const r = this.asks.get(partId); if (r) { this.asks.delete(partId); r(text); } },
 
-  async systemPrompt(thread, phase, profId) {
+  async systemPrompt(thread, phase, profId, lean) {
     const s = Store.settings(); const w = Store.ws(); const prof = this.profile(profId);
-    let agentsMd = ''; try { if (await DS.fs.exists('/AGENTS.md')) agentsMd = (await DS.fs.read('/AGENTS.md')).content.slice(0, 6000); } catch (_) {}
-    const skills = DS.kernel.list('skill');
+    let agentsMd = ''; try { if (await DS.fs.exists('/AGENTS.md')) agentsMd = (await DS.fs.read('/AGENTS.md')).content.slice(0, lean ? 1500 : 6000); } catch (_) {}
+    const skills = lean ? [] : DS.kernel.list('skill');
     const parts = [
       'You are **Forge**, an agent working inside the user’s browser workspace (a Codex-style harness). You act through tools; you do not pretend to have done work you did not do.',
       'Workspace: “' + w.name + '” (' + (DS.fs.isBridge() ? 'local folder via bridge' : 'in-browser virtual filesystem') + '). Paths are absolute from "/".',
@@ -30,7 +30,7 @@ const Agent = DS.agent = {
       this._guides.get(thread) || '',
       agentsMd ? '## AGENTS.md\n' + agentsMd : '',
       skills.length ? '## Skills (load with use_skill when relevant)\n' + skills.map(k => '- ' + k.id + ': ' + (k.description || k.title)).join('\n') : '',
-      ...DS.kernel.list('systemPrompt').map(p => { try { return typeof p.build === 'function' ? p.build(thread) : p.text; } catch (_) { return ''; } })
+      ...DS.kernel.list('systemPrompt').map(p => { try { const t = typeof p.build === 'function' ? p.build(thread) : p.text; return lean ? String(t || '').slice(0, 400) : t; } catch (_) { return ''; } })
     ];
     return parts.filter(Boolean).join('\n\n');
   },
@@ -53,8 +53,8 @@ const Agent = DS.agent = {
       thread.compact = { upto: msgs[cut - 1].id, text: clip(text, 12000), ts: now() }; Store.save(); DS.kernel.log('info', 'agent', 'summarised ' + (cut - from) + ' older messages'); return true;
     } catch (e) { if (signal.aborted || e.name === 'AbortError') throw Object.assign(new Error('aborted'), { name: 'AbortError' }); DS.kernel.log('warn', 'agent', 'summary failed, trimming instead: ' + e.message); return null; }
   },
-  buildMessages(thread, sys, extra) {
-    const out = [{ role: 'system', content: sys }]; const msgs = thread.messages; let budget = 140000; const picked = []; const from = this._compactFrom(thread);
+  buildMessages(thread, sys, extra, limit) {
+    const out = [{ role: 'system', content: sys }]; const msgs = thread.messages; let budget = limit ? Math.max(4000, limit - sys.length) : 140000; const picked = []; const from = this._compactFrom(thread);
     if (from) { out.push({ role: 'user', content: '[FORGE] Summary of the earlier conversation (background, not a new request):\n' + thread.compact.text }); budget -= thread.compact.text.length; }
     for (let i = msgs.length - 1; i >= from; i--) { const m = msgs[i]; const sz = JSON.stringify(m.api || m.content || m.parts || '').length; if (budget - sz < 0 && picked.length) break; budget -= sz; picked.unshift(m); }
     for (const m of picked) {
@@ -135,48 +135,90 @@ const Agent = DS.agent = {
 
   async run(thread, text, opts = {}) {
     if (this.isRunning(thread)) throw new Error('this thread is already running');
-    const s = Store.settings(); const ac = new AbortController(); const signal = ac.signal;
-    const um = { id: uid('m'), role: 'user', content: text, ts: now(), attachments: opts.attachments || undefined, ctx: opts.ctx || undefined };
-    if (!opts.silentUser) thread.messages.push(um);
-    const msg = { id: uid('m'), role: 'assistant', parts: [], api: [], ts: now(), meta: { startedAt: now(), model: '', provider: '' } }; thread.messages.push(msg);
-    const rec = { ac, msg }; this.active.set(thread.id, rec); thread.updated = now();
+    const E = DS.endure; const s = Store.settings(); const ac = new AbortController(); const signal = ac.signal;
+    let um = null, msg = null;
+    if (opts.resume) { /* go on inside the last answer: same message, same tool history */
+      msg = thread.messages[thread.messages.length - 1]; if (!msg || msg.role !== 'assistant' || !msg.api) throw new Error('nothing to continue here');
+      for (let i = thread.messages.length - 2; i >= 0; i--) if (thread.messages[i].role === 'user') { text = thread.messages[i].content; break; }
+      const why = msg.meta.error ? 'after an error' : msg.meta.aborted ? 'after you stopped it' : ''; delete msg.meta.error; delete msg.meta.aborted; delete msg.meta.interrupted; delete msg.meta.limit; delete msg.meta.endedAt; msg.meta.resumed = (msg.meta.resumed || 0) + 1;
+      msg.parts.forEach(p => { if (p.type === 'tool' && (p.status === 'running' || p.status === 'pending')) p.status = 'aborted'; }); this.closeCalls(msg.api);
+      const last = msg.api[msg.api.length - 1]; if (!last || last.role !== 'tool') msg.api.push({ role: 'user', content: '[FORGE] Continue the task from where you stopped' + (why ? ' (' + why + ')' : '') + '. Do not repeat what is already done.' });
+    } else {
+      um = { id: uid('m'), role: 'user', content: text, ts: now(), attachments: opts.attachments || undefined, ctx: opts.ctx || undefined };
+      if (!opts.silentUser) thread.messages.push(um);
+      msg = { id: uid('m'), role: 'assistant', parts: [], api: [], ts: now(), meta: { startedAt: now(), model: '', provider: '' } }; thread.messages.push(msg);
+    }
+    const rec = { ac, msg, queue: [], wake: null }; this.active.set(thread.id, rec); thread.updated = now();
     const emit = () => DS.bus.emit('msg:update', { thread, msg });
     DS.bus.emit('run:start', { thread, msg }); Store.save();
     const mode = opts.mode || thread.mode || s.mode; const phase0 = mode === 'plan' ? 'plan' : 'act'; let phase = phase0; let stoppedForPlan = false;
     const lastPart = type => { const p = msg.parts[msg.parts.length - 1]; if (p && p.type === type) return p; const n = { type, text: '' }; msg.parts.push(n); return n; };
+    const takeQueue = () => { let n = 0; for (const q of rec.queue.splice(0)) { q.part.seen = now(); msg.api.push({ role: 'user', content: '[The user added this while you were working. Take it into account now.]\n' + (q.ctx ? q.ctx + '\n\n' : '') + q.text }); n++; } return n; };
     try {
-      /* user:message first so plugins can rewrite/redact the prompt ({text}) before anything (checkpoints, traces) records it */
-      const hu = await DS.kernel.hooks('user:message', { thread, text }); if (hu && hu.block) throw new Error('blocked: ' + hu.block);
-      if (hu && typeof hu.text === 'string' && hu.text !== text) { text = hu.text; if (!opts.silentUser) um.content = text; }
-      const hs = await DS.kernel.hooks('run:start', { thread, text, mode }); if (hs && hs.block) throw new Error('blocked: ' + hs.block);
-      if (!thread.titled && !opts.silentUser) { thread.title = text.replace(/\s+/g, ' ').slice(0, 48) || thread.title; thread.titled = true; DS.bus.emit('sidebar:refresh'); }
-      let steps = 0, errorStreak = 0, verifyRounds = 0, canCompact = true;
-      while (steps++ < (s.maxSteps || 14)) {
-        const profId = phase === 'plan' ? 'planner' : 'executor';
-        const sc = DS.toolkit.scope(this.toolDefs(phase), thread, text); const defs = sc.defs; this._guides.set(thread, DS.toolkit.guide(defs, { hidden: sc.hidden }));
-        const sys = await this.systemPrompt(thread, phase, profId); const provider = DS.providers.pick(thread); if (canCompact && await this.compact(thread, provider, signal) === null) canCompact = false; const messages = this.buildMessages(thread, sys); const route = thread.route && thread.route.provider === provider.id ? thread.route : null; let model = provider.id === 'sim' ? 'sim' : (route && route.model) || this.model(profId);
+      if (!opts.resume) {
+        /* user:message first so plugins can rewrite/redact the prompt ({text}) before anything (checkpoints, traces) records it */
+        const hu = await DS.kernel.hooks('user:message', { thread, text }); if (hu && hu.block) throw new Error('blocked: ' + hu.block);
+        if (hu && typeof hu.text === 'string' && hu.text !== text) { text = hu.text; if (!opts.silentUser) um.content = text; }
+      }
+      const hs = await DS.kernel.hooks('run:start', { thread, text, mode, resume: !!opts.resume }); if (hs && hs.block) throw new Error('blocked: ' + hs.block);
+      if (!thread.titled && !opts.silentUser && !opts.resume) { thread.title = text.replace(/\s+/g, ' ').slice(0, 48) || thread.title; thread.titled = true; DS.bus.emit('sidebar:refresh'); }
+      const long = E.marathon() && phase0 !== 'plan' && !thread.hidden; const maxSteps = () => (s.maxSteps || 14) * (long ? 12 : 1);
+      let steps = 0, errorStreak = 0, verifyRounds = 0, canCompact = true, live = opts.resume ? 1 : 0, broke = 0, soft = 0, shrink = 0, waited = 0, nudges = 0, fitNote = false; const seen = [];
+      while (steps++ < maxSteps()) {
+        takeQueue();
+        const profId = phase === 'plan' ? 'planner' : 'executor'; const provider = DS.providers.pick(thread);
+        const route = thread.route && thread.route.provider === provider.id ? thread.route : null; let model = provider.id === 'sim' ? 'sim' : (route && route.model) || this.model(profId);
+        const realModel = () => { try { const C = DS.service('forge.providers.core'); const sp = C && C.spec(provider.id); return sp ? (route && route.model) || (C.modelFor && C.modelFor(provider.id)) || model : model; } catch (_) { return model; } };
+        const limit = provider.id === 'sim' || provider.summarize ? 0 : E.limit(provider, realModel()); const lean = limit > 0 && limit < 42000;
+        const sc = DS.toolkit.scope(this.toolDefs(phase), thread, text); let defs = sc.defs, hidden = sc.hidden;
+        if (lean) { const used = new Set(msg.parts.filter(p => p.type === 'tool').map(p => p.name)); const L = E.leanTools(defs, used); hidden += defs.length - L.length; defs = L; }
+        this._guides.set(thread, DS.toolkit.guide(defs, { hidden }));
+        const sys = await this.systemPrompt(thread, phase, profId, lean); if (canCompact && await this.compact(thread, provider, signal) === null) canCompact = false;
+        const toolSize = lean || limit ? JSON.stringify(defs).length : 0; let messages = this.buildMessages(thread, sys, null, limit ? Math.max(6000, limit - toolSize) : 0);
         msg.meta.model = model; msg.meta.provider = provider.id;
         const pre = { messages, tools: defs, model, thread }; await DS.kernel.hooks('beforeModel', pre); if (provider.id !== 'sim' && pre.model) model = pre.model; msg.meta.model = model;
-        let curText = null;
+        let out = pre.messages || messages; if (limit) { const f = E.fit(out, Math.max(5000, limit - toolSize)); out = f.messages; if (f.cut > 2000 && !fitNote) { fitNote = true; DS.kernel.log('info', 'endure', 'shortened old output by ' + f.cut + ' characters to fit ' + model); } }
+        let curText = null, got = '', think = false;
         const onDelta = d => {
-          if (d.reasoning && s.showReasoning !== false) { lastPart('reasoning').text += d.reasoning; }
-          if (d.content) { curText = lastPart('text'); curText.text += d.content; }
+          if (d.reasoning && s.showReasoning !== false) { think = true; lastPart('reasoning').text += d.reasoning; }
+          if (d.content) { got += d.content; curText = lastPart('text'); curText.text += d.content; }
           if (d.toolDelta) { /* show "preparing tool" shimmer */ rec.preparing = d.toolDelta.name; }
           emit();
         };
         let res;
-        try { res = await provider.stream({ messages: pre.messages || messages, tools: pre.tools || defs, model, forceModel: route && route.model ? model : undefined, signal, onDelta, temperature: s.temperature, thread, phase }); }
-        catch (e) { if (e.name === 'AbortError') throw e; throw e; }
-        if (provider.isFreeFallback && res) { try { const L = DS.service('forge.router') && DS.service('forge.router').last(); if (L && L.mode === 'free-fallback' && L.thread === thread.id && L.used) { const [pp, mm] = String(L.used).split('|'); msg.meta.provider = pp; if (mm) msg.meta.model = mm; msg.meta.via = 'free-fallback'; } } catch (_) {} }  /* tag who really answered */
+        try { res = await provider.stream({ messages: out, tools: pre.tools || defs, model, forceModel: route && route.model ? model : undefined, signal, onDelta, temperature: s.temperature, thread, phase, noSim: live > 0 && provider.id !== 'sim' }); }
+        catch (e) {
+          if (e.name === 'AbortError') { if (got) msg.api.push({ role: 'assistant', content: got }); throw e; }
+          const c = E.classify(e); const keep = () => { if (got) { msg.api.push({ role: 'assistant', content: got }); msg.api.push({ role: 'user', content: '[FORGE] The connection dropped in the middle of your last message. Continue exactly where it stopped: no greeting, no repetition, no summary of what you already wrote.' }); } };
+          if (!E.on() || provider.id === 'sim') { if (got) msg.api.push({ role: 'assistant', content: got }); throw e; }
+          /* the request was too long for this model: learn its limit, shorten, go again at once */
+          if (c.tooLong && !got && shrink < 4) { shrink++; E.learn(provider, realModel(), e, E.size(out) + toolSize); steps--; continue; }
+          /* text was already on screen: keep it and ask for the rest */
+          if ((got || think) && (c.retry || c.net || e.inStream) && broke < 5) { broke++; keep(); DS.kernel.log('warn', 'endure', 'stream dropped (' + c.msg + ') — asking for the rest'); Store.save(); emit(); await E.wait(thread, msg, rec, Math.min(8000, 600 * broke * broke), 'The connection dropped. Picking up where it stopped.', 'drop'); steps--; continue; }
+          if (got) keep();
+          const may = live > 0 || long || (c.retryAfter != null && c.retryAfter <= 30 && c.quota); const left = E.maxWaitMs() - waited;
+          if (may && c.retry && left > 0) {
+            if (!c.quota && soft < 4) { soft++; const ms = [1500, 5000, 15000, 45000][soft - 1]; waited += ms; await E.wait(thread, msg, rec, ms, c.msg, 'retry'); steps--; continue; }
+            /* look again at least every 15 minutes: quotas often come back before the longest cooldown ends */
+            const ms = Math.min(left, 900e3, Math.max(3000, (c.retryAfter != null ? c.retryAfter + 1 : 60) * 1000)); waited += ms; await E.wait(thread, msg, rec, ms, c.msg, c.quota ? 'quota' : 'retry'); steps--; continue;
+          }
+          throw e;
+        }
+        if (provider.id !== 'sim') live++; soft = 0; shrink = 0;
+        if (provider.isFreeFallback && res) { try { const L = DS.service('forge.router') && DS.service('forge.router').last(); if (L && L.mode === 'free-fallback' && L.thread === thread.id && L.used) { const [pp, mm] = String(L.used).split('|'); msg.meta.provider = pp; if (mm) msg.meta.model = mm; msg.meta.via = 'free-fallback'; if (pp === 'sim') live--; } } catch (_) {} }  /* tag who really answered */
         if (res.usage) { thread.usage = thread.usage || { in: 0, out: 0 }; thread.usage.in += res.usage.prompt_tokens || 0; thread.usage.out += res.usage.completion_tokens || 0; }
         await DS.kernel.hooks('afterModel', { res, thread });
         const assistantApi = { role: 'assistant', content: res.content || '' }; if (res.reasoning && res.toolCalls.length) assistantApi.reasoning_content = res.reasoning;
+        if (res.native && res.toolCalls.length) assistantApi.native = res.native; /* provider-specific items (e.g. OpenAI's encrypted reasoning) that only the same provider gets back, inside this run */
         if (res.toolCalls.length) assistantApi.tool_calls = res.toolCalls.map(tc => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.raw || JSON.stringify(tc.args || {}) } }));
         msg.api.push(assistantApi);
         if (!res.toolCalls.length) {
-          const note = phase !== 'plan' && !signal.aborted && s.autoVerify !== false && verifyRounds < 2 && steps < (s.maxSteps || 14) ? await this.autoVerify(thread, msg, signal, emit) : null;
-          if (!note) break;
-          verifyRounds++; msg.api.push({ role: 'user', content: note }); Store.save(); continue;
+          const note = phase !== 'plan' && !signal.aborted && s.autoVerify !== false && verifyRounds < 2 && steps < maxSteps() ? await this.autoVerify(thread, msg, signal, emit) : null;
+          if (note) { verifyRounds++; msg.api.push({ role: 'user', content: note }); Store.save(); continue; }
+          if (rec.queue.length && steps < maxSteps()) continue; /* something was added while this answer was being written */
+          const open = long && nudges < 3 && thread.plan && thread.plan.status !== 'proposed' && (thread.plan.steps || []).filter(x => x.status !== 'done');
+          if (open && open.length && provider.id !== 'sim') { nudges++; msg.api.push({ role: 'user', content: '[FORGE] The plan still has unfinished steps: ' + open.map(x => '“' + x.text + '”').join(', ').slice(0, 600) + '. Keep working on them now. If a step is really finished or no longer needed, call update_plan to say so; if you are blocked, say exactly what you need.' }); Store.save(); continue; }
+          break;
         }
         /* Consecutive parallel-safe calls (read-only tools, spawn_subagent, or tools declaring parallel:true) run together;
            everything else runs in order. Results are always appended in the model's call order. */
@@ -192,6 +234,7 @@ const Agent = DS.agent = {
             if (c.part.status === 'err') errorStreak++; else if (st.status === 'fulfilled') errorStreak = 0;
             const content = st.status === 'fulfilled' ? this.apiToolResult(st.value) : JSON.stringify({ error: abortErr && st.reason === abortErr || (st.reason && st.reason.name === 'AbortError') ? 'cancelled by user' : (c.part.result && c.part.result.error) || 'failed' });
             msg.api.push({ role: 'tool', tool_call_id: c.tc.id, content });
+            if (!/^(agents_|localai_check|trace_last)/.test(c.tc.name)) seen.push(E.sig(c.tc.name, c.part.args, c.part.status === 'ok' ? c.part.result : c.part.status));
             if (c.tc.name === 'update_plan' && phase === 'plan') stoppedForPlan = true;
           }); emit(); Store.save();
           if (abortErr || signal.aborted) {  /* every tool_call must have a reply, or strict APIs reject the next turn */
@@ -201,9 +244,13 @@ const Agent = DS.agent = {
         }
         if (stoppedForPlan) break;
         if (errorStreak === 2) msg.api.push({ role: 'user', content: '[FORGE] The last two tool calls failed. Read each error’s how_to_fix, call tools by their exact names with JSON arguments (see the quick reference), or call tool_help {"name":"<tool>"} before retrying. If a tool cannot do this, answer in text instead.' });
-        if (errorStreak >= 4) { lastPart('text').text += '\n\nStopping: four tool calls in a row failed. Each card above says why. Try again, ask in plain words, or pick a model with native tool support (model picker → “tools” badge).'; break; }
+        if (errorStreak >= 4) { lastPart('text').text += '\n\nStopping: four tool calls in a row failed. Each card above says why. Try again, ask in plain words, or pick a model with native tool support (model picker → “tools” badge).'; msg.meta.limit = 'errors'; break; }
+        /* the same call with the same result, again and again */
+        const last = seen[seen.length - 1]; const same = last ? seen.slice(-6).filter(x => x === last).length : 0;
+        if (same === 3 && provider.id !== 'sim') msg.api.push({ role: 'user', content: '[FORGE] You have made the same tool call three times and got the same result each time. Doing it again will not change anything. Use what you already have, try a different approach, or finish with your answer.' });
+        if (same >= 6 && provider.id !== 'sim') { lastPart('text').text += '\n\nStopping: the model kept making the same call and getting the same result. Tell it what to try instead, or pick a stronger model.'; msg.meta.limit = 'loop'; break; }
       }
-      if (steps > (s.maxSteps || 14)) { lastPart('text').text += '\n\n_Reached the step limit (' + (s.maxSteps || 14) + '). Say “continue” to keep going._'; }
+      if (steps > maxSteps()) { lastPart('text').text += '\n\n_Reached the step limit (' + maxSteps() + '). Say “continue” to keep going._'; msg.meta.limit = 'steps'; }
       if (stoppedForPlan) { thread.plan = thread.plan || { steps: [] }; thread.plan.status = 'proposed'; }
       else if (s.verify && !signal.aborted && msg.parts.some(p => p.type === 'tool')) {
         try { const crit = this.profile('critic'); const m2 = this.buildMessages(thread, 'CRITIC. ' + (crit.system || 'Review the work above against the request. Reply in 1–3 sentences: what is verified, what is risky.'), [{ role: 'user', content: 'Review the run above.' }]);
@@ -213,12 +260,29 @@ const Agent = DS.agent = {
       if (e.name === 'AbortError') { msg.parts.forEach(p => { if (p.type === 'tool' && (p.status === 'running' || p.status === 'pending')) p.status = 'aborted'; }); msg.meta.aborted = true; }
       else { msg.meta.error = e.message || String(e); DS.kernel.log('error', 'agent', msg.meta.error); }
     } finally {
-      msg.parts = msg.parts.filter(p => !((p.type === 'text' || p.type === 'reasoning') && !p.text.trim()));
-      msg.meta.endedAt = now(); this.active.delete(thread.id); thread.updated = now();
+      msg.parts = msg.parts.filter(p => !((p.type === 'text' || p.type === 'reasoning') && !p.text.trim()) && !(p.type === 'wait' && p.kind === 'drop'));
+      for (const a of msg.api) if (a.native) delete a.native; /* only useful inside the run, and large */
+      msg.meta.endedAt = now(); this.active.delete(thread.id); thread.updated = now(); delete thread.paused; rec.left = rec.queue.splice(0); for (const q of rec.left) q.part.unused = true;
       await DS.kernel.hooks('run:end', { thread, msg });
-      DS.bus.emit('run:end', { thread, msg }); DS.bus.emit('sidebar:refresh'); Store.save(); await Store.flush();
+      DS.bus.emit('run:end', { thread, msg, left: rec.left }); DS.bus.emit('sidebar:refresh'); Store.save(); await Store.flush();
     }
     return msg;
+  },
+  /* every tool call needs a reply, or strict APIs reject the history */
+  closeCalls(api) { for (let k = 0; k < api.length; k++) { const a = api[k]; if (a.role !== 'assistant' || !a.tool_calls) continue; const got = new Set(); let j = k + 1; for (; j < api.length && api[j].role === 'tool'; j++) got.add(api[j].tool_call_id); const miss = a.tool_calls.filter(tc => !got.has(tc.id)); if (miss.length) api.splice(j, 0, ...miss.map(tc => ({ role: 'tool', tool_call_id: tc.id, content: '{"error":"interrupted before it finished"}' }))); } },
+  /* go on after a stop, an error, the step limit or a closed page, inside the same answer */
+  canResume(thread) { const m = thread && thread.messages[thread.messages.length - 1]; return !!(m && m.role === 'assistant' && m.api && !this.isRunning(thread) && (m.meta.error || m.meta.aborted || m.meta.interrupted || m.meta.limit) && m.meta.provider !== 'local'); },
+  resume(thread) { return this.run(thread, '', { resume: true }); },
+  /* say something while the agent works: it is read before the next step */
+  steer(thread, text, ctx) { const r = this.active.get(thread.id); if (!r || !text) return false; const part = { type: 'steer', text, ts: now() }; r.msg.parts.push(part); r.queue.push({ text, ctx, part }); if (r.wake && thread.paused && thread.paused.kind !== 'quota') r.wake(); DS.bus.emit('msg:update', { thread, msg: r.msg }); return true; },
+  /* runs cut off by a closed tab or a crash: mark them, and pick up the ones that were only waiting for quota */
+  recover() {
+    for (const list of Object.values(Store.state.threads)) for (const t of list) {
+      const m = t.messages[t.messages.length - 1]; const p = t.paused; if (p) delete t.paused;
+      if (!m || m.role !== 'assistant' || !m.meta || m.meta.endedAt || this.active.has(t.id)) continue;
+      m.meta.endedAt = Math.max(m.ts || 0, t.updated || 0) || now(); m.meta.interrupted = true; (m.parts || []).forEach(x => { if (x.type === 'tool' && (x.status === 'running' || x.status === 'pending')) x.status = 'aborted'; if (x.type === 'wait' && !x.done) x.done = now(); });
+      if (p && p.kind === 'quota' && !t.hidden && DS.endure.on()) { const go = () => { if (Store.threads().includes(t) && this.canResume(t) && m === t.messages[t.messages.length - 1]) this.resume(t).catch(() => {}); }; setTimeout(go, Math.min(2147483000, Math.max(1500, p.until - now()))); m.meta.resumeAt = Math.max(now() + 1500, p.until); }
+    }
   },
   /* approve a proposed plan → run in act mode */
   approvePlan(thread) { if (thread.plan) thread.plan.status = 'approved'; return this.run(thread, 'Plan approved. Execute it now.', { mode: 'act', silentUser: false }); }

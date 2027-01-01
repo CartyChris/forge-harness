@@ -84,6 +84,8 @@ DS.plugin({
       c[k] = { until: now() + secs * 1000, fails, hits, secs, why: (info.status ? 'HTTP ' + info.status : info.net ? 'network' : 'error') + (info.retryAfter != null ? ' · Retry-After ' + info.retryAfter + 's' : '') };
       ctx.data.set('cool', c); return secs;
     }
+    /* seconds until the first model of the chain may be tried again (null = nothing is cooling down) */
+    function soonest() { const L = chain().map(c => coolLeft(keyOf(c))).filter(x => x > 0); return L.length ? Math.min(...L) : null; }
     function clearCool(k) { const c = cools(); if (k) { if (c[k]) { delete c[k]; ctx.data.set('cool', c); } } else ctx.data.set('cool', {}); refresh(); }
 
     /* ---------- exact cache ---------- */
@@ -225,7 +227,7 @@ DS.plugin({
       const sum = tried.map(t => t.key + ' ' + t.result + (t.secs ? ' ' + t.secs + 's' : '') + (t.error ? ' (' + t.error.slice(0, 90) + ')' : '')).join('; ') || 'chain is empty';
       record({ thread: tid, ts: now(), tried, used: null, mode: 'failed' });
       const err = new Error('Router: no candidate answered — ' + sum + '. Edit the chain or clear cooldowns in Settings → Router (/router).');
-      err.routerTried = tried; return err;
+      err.routerTried = tried; err.retryAfter = soonest(); return err;
     }
     async function stream(opts) {
       opts = opts || {}; const tid = (opts.thread && opts.thread.id) || 'none';
@@ -338,7 +340,7 @@ DS.plugin({
       if (started) throw new Error('free fallback: stream already started');
       const sim = DS.kernel.list('provider').find(p => p.id === 'sim');
       /* only chat runs (they pass a thread) end in the Sim; helper calls (triage, reviewers…) get an error and use their own offline path */
-      if (!sim || !opts.thread) { const err = new Error('No free model answered — ' + why); err.freeFallbackExhausted = true; throw err; }
+      if (!sim || !opts.thread || opts.noSim) { const err = new Error('No free model answered — ' + why); err.freeFallbackExhausted = true; err.retryAfter = soonest(); throw err; } /* noSim: a run that already did real work is never finished by the scripted demo */
       offerBest(why);
       return sim.stream(opts);
     }
@@ -386,7 +388,7 @@ DS.plugin({
     ctx.provide('forge.router', { freeFallback: { on: ffOn, set: v => { S().freeFallback = !!v; try { DS.store.save(); } catch (_) {} refresh(); }, offer: openBest }, last: () => last, history: () => history.slice(), chain, setChain, resetChain: () => { ctx.data.del('chain'); refresh(); }, cooldowns: () => explain().cooldowns, clearCooldowns: () => clearCool(),
       health: () => Object.fromEntries(Object.keys(health).map(k => [k, { ok: okNow(k), ttft: health[k].ttft, n: health[k].n, ts: health[k].ts, shift: shift(k) }])),
       noteHealth: (provider, model, ok, ms) => { const k = provider + '|' + model; noteHealth(k, ok, ms); if (ok) clearCool(k); else refresh(); }, resetHealth: () => { health = {}; ctx.data.set('health', health); refresh(); },
-      use, active, explain, classify, sticky: () => Object.assign({}, sticky),
+      use, active, explain, classify, soonest, sticky: () => Object.assign({}, sticky),
       cache: { on: cacheOn, set: v => { ctx.data.set('cacheOn', !!v); refresh(); }, hits, clear: () => { ctx.data.set('cache', {}); ctx.data.set('hits', 0); refresh(); } },
       cascade: { on: cascadeOn, set: v => { ctx.data.set('cascadeOn', !!v); refresh(); }, strong: strongCand, setStrong: k => { ctx.data.set('strong', k || ''); refresh(); } } });
 
