@@ -13,6 +13,17 @@ DS.plugin({
     const dir = async () => { if (!(navigator.storage && navigator.storage.getDirectory)) return null; try { return await (await navigator.storage.getDirectory()).getDirectoryHandle(DIR, { create: true }); } catch (_) { return null; } };
     let dbP = null; const db = () => dbP || (dbP = new Promise((res, rej) => { const r = indexedDB.open('ds-forge-gguf', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onsuccess = () => res(r.result); r.onerror = () => { dbP = null; rej(r.error); }; }));
     const idb = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('f', mode); const q = fn(t.objectStore('f')); t.oncomplete = () => res(q && q.result); t.onerror = t.onabort = () => rej(t.error || new Error('storage failed')); }); };
+    /* files in IndexedDB: as a Blob where the browser can keep one, as 16 MB pieces where it cannot (some WebKit contexts) */
+    const files = {
+      async put(key, blob) {
+        try { await idb('readwrite', s => s.put(blob, key)); return; } catch (e) { ctx.log('info', 'gguf: storing ' + key + ' in pieces (' + ((e && e.message) || e) + ')'); }
+        const P = 16 << 20, n = Math.ceil(blob.size / P) || 1; try { for (let i = 0; i < n; i++) { const b = await blob.slice(i * P, (i + 1) * P).arrayBuffer(); await idb('readwrite', s => s.put(b, key + '#' + i)); } await idb('readwrite', s => s.put({ parts: n, size: blob.size }, key)); } catch (e) { for (let i = 0; i < n; i++) await idb('readwrite', s => s.delete(key + '#' + i)).catch(() => {}); throw e; }
+      },
+      async get(key) { const v = await idb('readonly', s => s.get(key)); if (!v || v instanceof Blob) return v || null; const a = []; for (let i = 0; i < v.parts; i++) a.push(new Blob([await idb('readonly', s => s.get(key + '#' + i))])); return new Blob(a); },
+      async del(key) { const v = await idb('readonly', s => s.get(key)).catch(() => null); if (v && v.parts) for (let i = 0; i < v.parts; i++) await idb('readwrite', s => s.delete(key + '#' + i)); await idb('readwrite', s => s.delete(key)); },
+      async keys() { return (await idb('readonly', s => s.getAllKeys())).filter(k => !/#\d+$/.test(k)); },
+      async size(key) { const v = await idb('readonly', s => s.get(key)); return v ? v.size : -1; }
+    };
     async function store(key, stream, size, onProgress, signal) {
       const d = await dir(); let n = 0; const count = () => new TransformStream({ transform(c, k) { n += c.byteLength; onProgress && onProgress(n, size); k.enqueue(c); } });
       if (d) {
@@ -24,10 +35,10 @@ DS.plugin({
         try { await d.removeEntry(key); } catch (_) {}
       }
       const blob = await new Response(stream.pipeThrough(count())).blob(); if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-      await idb('readwrite', s => s.put(blob, key)); return { where: 'idb', size: blob.size };
+      await files.put(key, blob); return { where: 'idb', size: blob.size };
     }
-    async function read(f) { if (session.has(f.key)) return session.get(f.key); if (f.where === 'opfs') { const d = await dir(); if (!d) throw new Error('this browser no longer gives access to its file storage'); return (await d.getFileHandle(f.key)).getFile(); } const b = await idb('readonly', s => s.get(f.key)); if (!b) throw new Error('the file is gone from this browser'); return b; }
-    async function drop(f) { session.delete(f.key); if (f.where === 'opfs') { const d = await dir(); if (d) try { await d.removeEntry(f.key); } catch (_) {} } else if (f.where === 'idb') try { await idb('readwrite', s => s.delete(f.key)); } catch (_) {} }
+    async function read(f) { if (session.has(f.key)) return session.get(f.key); if (f.where === 'opfs') { const d = await dir(); if (!d) throw new Error('this browser no longer gives access to its file storage'); return (await d.getFileHandle(f.key)).getFile(); } const b = await files.get(f.key); if (!b) throw new Error('the file is gone from this browser'); return b; }
+    async function drop(f) { session.delete(f.key); if (f.where === 'opfs') { const d = await dir(); if (d) try { await d.removeEntry(f.key); } catch (_) {} } else if (f.where === 'idb') try { await files.del(f.key); } catch (_) {} }
 
     /* ---------- the header: what is this file? ---------- */
     const QUANT = { 0: 'F32', 1: 'F16', 2: 'Q4_0', 3: 'Q4_1', 7: 'Q8_0', 8: 'Q5_0', 9: 'Q5_1', 10: 'Q2_K', 11: 'Q3_K_S', 12: 'Q3_K_M', 13: 'Q3_K_L', 14: 'Q4_K_S', 15: 'Q4_K_M', 16: 'Q5_K_S', 17: 'Q5_K_M', 18: 'Q6_K', 30: 'IQ4_NL', 31: 'IQ4_XS', 32: 'BF16' };
@@ -62,8 +73,8 @@ DS.plugin({
       put([rec].concat(old)); ctx.log('info', 'gguf: added ' + id + ' (' + DS.fmtBytes(size) + ', ' + files[0].where + ')'); return rec;
     }
     /* files from a picker or a drop; split models (…-00001-of-00003.gguf) are added together */
-    async function add(files) {
-      const fs = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })); if (!fs.length) throw new Error('No file was picked.');
+    async function add(picked) {
+      const fs = [...picked].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })); if (!fs.length) throw new Error('No file was picked.');
       const name = clean(fs[0].name); return guard(name, async b => {
         const info = await inspect(fs[0]); if (info.kind !== 'model') throw new Error('This file is an add-on (' + info.kind + '), not a model that can chat by itself.'); if (/^(clip|mmproj)$/.test(info.arch)) throw new Error('This file is only the picture-reading half of a model. Pick the main .gguf.');
         if (info.parts > 1 && fs.length !== info.parts) throw new Error('This model is split in ' + info.parts + ' files and ' + fs.length + ' was picked. Pick all of them together.');
@@ -93,6 +104,6 @@ DS.plugin({
     async function remove(id) { const m = list().find(x => x.id === id); if (!m) return false; for (const f of m.files) await drop(f); put(list().filter(x => x.id !== id)); return true; }
     async function open(id) { const m = list().find(x => x.id === id); if (!m) throw new Error('no model ' + id + ' on this device'); const out = []; for (const f of m.files) { try { out.push(await read(f)); } catch (e) { throw new Error(m.session ? 'This browser could not keep the file after the page closed. Add it again.' : 'The file is gone from this browser (it may have cleared its storage). Add it again.'); } } return out; }
     const fits = m => { const gb = m.size / 1073741824, ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); const mem = ios ? 2 : (navigator.deviceMemory || 8) * 0.55; return gb > mem ? 'Probably too big for this ' + (ios ? 'phone or tablet' : 'device') : gb > mem * 0.6 ? 'May be slow or run out of memory here' : ''; };
-    ctx.provide('forge.gguf', { list, add, addUrl, repo, remove, open, inspect, fits, busy: () => busy, cancel: () => busy && busy.ac.abort(), DIR });
+    ctx.provide('forge.gguf', { files, opfs: async () => !!(await dir()), list, add, addUrl, repo, remove, open, inspect, fits, busy: () => busy, cancel: () => busy && busy.ac.abort(), DIR });
   }
 });

@@ -20,6 +20,7 @@ async def route(r):
         f = PKG + '/' + u.split('@4.1.0/')[1]; return await r.fulfill(path=f, headers={**H, 'content-type': 'application/wasm' if f.endswith('wasm') else 'text/javascript'})
     if u.startswith('https://huggingface.co/api/models/demo/tiny-GGUF'): return await r.fulfill(status=200, headers={**H, 'content-type': 'application/json'}, body=json.dumps({'siblings': [{'rfilename': 'README.md', 'size': 9}, {'rfilename': 'tiny-Q8_0.gguf', 'size': 900}, {'rfilename': 'tiny-F16.gguf', 'size': os.path.getsize(GGUF)}, {'rfilename': 'mmproj-tiny.gguf', 'size': 5}]}))
     if u.startswith('https://huggingface.co/demo/tiny-GGUF/resolve/main/tiny-F16.gguf'): return await r.fulfill(path=GGUF, headers={**H, 'content-type': 'application/octet-stream'})
+    if u.startswith('https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/'): return await r.fulfill(path=GGUF, headers={**H, 'content-type': 'application/octet-stream', 'access-control-expose-headers': '*'})
     await r.abort()
 RUN = "async t => { DS.store.newThread(); const m = await DS.agent.run(DS.store.activeThread(), t); return { text: m.parts.filter(p => p.type === 'text').map(p => p.text).join(''), err: m.meta.error, prov: m.meta.provider, usage: DS.store.activeThread().usage }; }"
 async def main():
@@ -55,6 +56,7 @@ async def main():
         # opened as a local file, as on a phone from Files
         cx = await b.new_context(viewport={'width': 1280, 'height': 800}); await cx.route('**/*', route); pg = await cx.new_page(); await ready('file://' + os.path.abspath(sys.argv[1])); await pg.evaluate("DS.shell.show('localai')"); await pg.wait_for_selector('.la-pick'); await pg.set_input_files('[data-gg]', GGUF); await pg.wait_for_selector('.la-own [data-gu]')
         m = await pg.evaluate("DS.service('forge.gguf').list()[0]"); r = await pg.evaluate(RUN, 'hello'); check('works from file:// too', not r['err'] and len(r['text']) > 0, [m['files'], r])
+        r = await pg.evaluate("async () => { try { await DS.service('forge.localai').load('smollm2-360m-instruct-q8_0'); return [DS.service('forge.localai').state().wllama, (await DS.service('forge.gguf').files.keys()).filter(k => k.startsWith('dl:')).length]; } catch (e) { return [e.message]; } }"); check('a listed model downloads and is kept where there is no private file system', r[0] == 'ready' and r[1] > 0, r)
         if SHOT: await pg.evaluate("DS.shell.show('localai')"); await pg.wait_for_timeout(300); await pg.screenshot(path=SHOT + '/gguf-desk.png')
         await b.close()
     print('FAILS:', fails or 'none'); return 1 if fails else 0

@@ -4,6 +4,7 @@
    python3 build.py --only a,b      core + only these plugin stems → dist/test-<a>.html
    python3 build.py --package       also refresh vercel/public/index.html + vercel/bridge and zip vercel/ → dist/forge-vercel.zip
    python3 build.py --plain         keep every plugin as readable <script> text (bigger file, slower start; for debugging)
+   python3 build.py --out F         write the page to F and leave dist/ alone
    python3 build.py --stamp X       use X as the build stamp (default: now, UTC)
 By default the plugins are packed: gzip + base64 in one inert tag that src/js/80-boot.js unpacks after the chat is on screen.
 The unpacked scripts are byte-identical to the --plain ones, so the IDE's Forge source view and stack traces do not change."""
@@ -37,7 +38,7 @@ out = out.replace('/*@@BRIDGE_PYTHON@@*/', esc_script(rd(os.path.join(ROOT, 'bri
 assert '@@' not in re.sub(r'<script id="bridge-[\s\S]*?</script>', '', out).split('<!--')[0] or True
 os.makedirs(os.path.join(ROOT, 'dist'), exist_ok=True)
 name = 'ds-forge.html' if only is None else 'test-%s.html' % '_'.join(only)
-dst = os.path.join(ROOT, 'dist', name)
+dst = os.path.abspath(args[args.index('--out') + 1]) if '--out' in args else os.path.join(ROOT, 'dist', name)
 open(dst, 'w', encoding='utf-8').write(out)
 print('%s %d KB (%d plugins)' % (dst, len(out.encode()) // 1024, len(plugs)))
 if '--package' in args and only is None:

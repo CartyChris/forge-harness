@@ -151,14 +151,16 @@ DS.plugin({
       const want = pickGguf(id); if (wl && wlKey === cfgKey(want.id)) return wl;
       st.wllama = 'loading library'; st.errors.wllama = ''; refresh();
       try {
-        let mod, kept = null; try { mod = await loadLib('wllama', LA_WLLAMA_URLS, m => !!(m.Wllama || (m.default && m.default.Wllama))); } catch (e) { kept = await keptEngine(); if (!kept) throw e; mod = kept.mod; libs.wllama = mod; libs.wllamaKept = kept; st.loadedUrl.wllama = kept.from; st.failed.wllama = []; }
+        let mod, kept = null; try { mod = await loadLib('wllama', (/^https?:\/\//.test(ws().engine || '') ? [ws().engine] : []).concat(LA_WLLAMA_URLS), /* settings.engine: your own copy of …/@wllama/wllama@<version>/esm/index.min.js */ m => !!(m.Wllama || (m.default && m.default.Wllama))); } catch (e) { kept = await keptEngine(); if (!kept) throw e; mod = kept.mod; libs.wllama = mod; libs.wllamaKept = kept; st.loadedUrl.wllama = kept.from; st.failed.wllama = []; }
         kept = libs.wllamaKept || null; const from = st.loadedUrl.wllama; const ver = +((from.match(/@wllama\/wllama@(\d+)/) || [])[1] || 3);
         const W = mod.Wllama || mod.default.Wllama; const base = from.replace(/\/esm\/index(\.min)?\.js$|\/\+esm$/, '');
         const wasm = base + '/esm/wasm/wllama.wasm', compat = base.replace(/wllama@(.*)$/, 'wllama-compat@$1') + '/wasm/wllama.wasm';
         /* wllama 3+ wants pathConfig { default: <wasm url> }; 2.x has one file per thread mode */
         const cfg = ver >= 3 ? { default: kept ? kept.wasm : wasm } : { 'single-thread/wllama.wasm': base + '/esm/single-thread/wllama.wasm', 'multi-thread/wllama.wasm': base + '/esm/multi-thread/wllama.wasm' };
         const threads = self.crossOriginIsolated ? Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1)) : 1;
-        const make = () => { const i = new W(cfg, { suppressNativeLog: true }); if (ver >= 4 && i.setCompat && needCompat()) try { i.setCompat({ wasm: kept ? kept.compat || compat : compat }); } catch (_) {} return i; };
+        /* downloads are kept by the engine in the browser's private file system; where a page has none (file://, some WebKit contexts) keep them in IndexedDB */
+        const gg = G(); let cm; if (gg && mod.CacheManager && !(await gg.opfs())) { const F = gg.files, k = x => 'dl:' + x; cm = new mod.CacheManager([{ isSupported: () => true, read: x => F.get(k(x)), write: async (x, st2) => F.put(k(x), await new Response(st2).blob()), getSize: x => F.size(k(x)), list: async () => { const o = []; for (const x of await F.keys()) if (x.startsWith('dl:')) o.push({ key: x.slice(3), size: await F.size(x) }); return o; }, delete: x => F.del(k(x)) }]); }
+        const make = () => { const i = new W(cfg, Object.assign({ suppressNativeLog: true }, cm ? { cacheManager: cm } : {})); if (ver >= 4 && i.setCompat && needCompat()) try { i.setCompat({ wasm: kept ? kept.compat || compat : compat }); } catch (_) {} return i; };
         if (wl) { try { await wl.exit(); } catch (_) {} wl = null; wlModel = ''; wlKey = ''; }
         const own = want.own; const ctxLen = Math.max(512, Math.min(+ws().nctx || 4096, own && own.ctx ? own.ctx : 1e9)); const files = own ? await G().open(own.id) : null;
         const go = async gpu => {
@@ -256,7 +258,7 @@ DS.plugin({
       return out;
     }
     async function clearCache() {
-      await unload(); const info = await cacheInfo(); let n = 0;
+      await unload(); const info = await cacheInfo(); let n = 0; try { const F = G().files; for (const k of await F.keys()) if (k.startsWith('dl:')) { await F.del(k); n++; } } catch (_) {}
       for (const k of info.caches) { try { if (await caches.delete(k)) n++; } catch (_) {} }
       try { const root = await navigator.storage.getDirectory(); for (const name of info.opfs) { if (/cache|wllama|gguf/i.test(name) && name !== 'forge-gguf') { try { await root.removeEntry(name, { recursive: true }); n++; } catch (_) {} } } } catch (_) {}
       return n;

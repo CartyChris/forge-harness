@@ -74,6 +74,8 @@ DS.boot = async function () {
   if (safe) ui.toast('Safe mode: user plugins were not loaded. Fix or remove them in Plugins.', 'warn', 6000);
   if (Store.settings().autoBridge && Store.settings().bridgeUrl) DS.bridge.connect().catch(() => {});
   DS.kernel.log('info', 'boot', 'chat on screen in ' + DS.usableAt + 'ms · ready in ' + Math.round(performance.now() - t0) + 'ms · ' + DS.kernel.activeCount() + ' plugins');
+  /* a deployed copy can be installed and opens without a connection. Only where the site really ships the worker (never on file://, never inside a frame) */
+  if (location.protocol === 'https:' && window.top === window && navigator.serviceWorker && location.pathname.replace(/index\.html$/, '') === '/') setTimeout(async () => { try { const r = await fetch('/sw.js', { method: 'HEAD' }); if (!r.ok || !/javascript/.test(r.headers.get('content-type') || '')) return; const m = document.createElement('link'); m.rel = 'manifest'; m.href = '/manifest.webmanifest'; document.head.appendChild(m); await navigator.serviceWorker.register('/sw.js'); } catch (e) { DS.kernel.log('info', 'boot', 'offline copy not available: ' + e.message); } }, 3000);
   setTimeout(() => DS.images.gc().catch(() => {}), 20000);
   DS.ready = true; DS._readyNow(); DS.bus.emit('ready');
 };

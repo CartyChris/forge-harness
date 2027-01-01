@@ -4,7 +4,7 @@ Forge is a single-file, plugin-first AI agent harness (`dist/ds-forge.html`) tha
 
 ## Layout
 - `src/shell.html` — HTML + CSS shell (CSS vars per theme: --bg --bg-2 --surface --card --card-2 --text --text-2 --muted --line --line-2 --accent --accent-soft --accent-line --violet --danger --ok --warn --code-bg --code-head --add --del).
-- `src/js/*.js` — core (kernel 10, store 20, fs 30, guard 40, providers/diff 50, toolkit 55, agent 60, ui 70-76, boot 80). **Only the main agent edits core.**
+- `src/js/*.js` — core (kernel 10, store 20, fs 30, guard 40, providers/diff 50, toolkit 55, pictures 56, endurance 58, agent 60, ui 70-76, boot 80). **Only the main agent edits core.**
 - `plugins/NN-name.js` — each `DS.plugin({ name, title, version, description, apply(ctx) {…} })`.
 - `bridge/` (local Node/Python bridge), `vercel/` (Edge API + MCP server), `research/`, `tests/`.
 - Build: `python3 build.py` → `dist/ds-forge.html`; `python3 build.py --only a,b` → `dist/test-a_b.html` (core + those plugins). Plugin scripts get `//# sourceURL=forge/plugins/<stem>.js` (file line = stack line − 3).
