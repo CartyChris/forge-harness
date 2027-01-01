@@ -30,8 +30,8 @@ async def main():
         await pg.evaluate("(() => { const s = DS.store.settings(); s.permission = 'unrestricted'; s.forceSim = true; })()")
         # 1. Sim demo: build + inspect a game
         await pg.evaluate("(async () => { const t = DS.store.newThread(); DS.shell.show('thread'); window.__p = DS.agent.run(t, 'watch an agent build a tiny canvas game'); })()")
-        await pg.wait_for_timeout(400); await pg.evaluate("DS.shell.show('thread')"); await pg.wait_for_timeout(450)
-        hud = await pg.evaluate("(() => { const h = document.getElementById('ob-hud'); return h ? { on: h.classList.contains('on'), text: h.innerText } : null; })()")
+        # the demo opens the Observatory itself, so go back to the chat; looked at all through the run: on a busy machine one fixed moment can fall before or after it
+        hud = await pg.evaluate("(async () => { let end = false; window.__p.finally(() => { end = true; }); let r = null; while (!end) { await new Promise(q => setTimeout(q, 40)); if (DS.shell.current === 'observe') DS.shell.show('thread'); const h = document.getElementById('ob-hud'); if (h) { r = { on: h.classList.contains('on'), text: h.innerText }; if (r.on && r.text.length > 3 && !end) return r; } } return r; })()")
         await pg.evaluate("window.__p")
         r = await pg.evaluate("""(() => { const O = DS.service('forge.observe'); const run = O.runs().at(-1); const tools = run.spans.filter(s => s.kind === 'tool').map(s => s.label + ':' + s.status);
           return { status: run.status, steps: run.steps, tools, files: [...run.files.keys()], thoughts: run.thoughts.length, eye: run.eye && { path: run.eye.path, snaps: run.eye.snaps, frames: run.eye.frames.length, fps: run.eye.fps, verdict: O.verdict(run.eye).t, canvas: run.eye.stats && run.eye.stats.canvas, errors: run.eye.errors }, last: DS.store.activeThread().messages.at(-1).parts.filter(p => p.type === 'text').map(p => p.text).join('') }; })()""")

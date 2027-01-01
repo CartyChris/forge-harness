@@ -23,7 +23,9 @@ DS.plugin({
       try { const m = ctx.service('forge.models'); const i = m && m.identity && m.identity(); if (i && i.provider === provider) { providerName = i.providerName || provider; free = free || !!(i.free || i.keyless); if (!model || model === '?') model = i.resolvedModel || i.model; } } catch (_) {}
       return { provider, providerName, model: model || '?', free };
     };
-    const priceOf = model => { const p = cfg().prices[model]; return p ? { in: +p.in || 0, out: +p.out || 0 } : { in: 0, out: 0 }; };
+    /* list prices per 1M tokens from OpenAI's own model pages, read 2027-01-01. Your own entry in the table wins; everything else stays $0 until you set it. */
+    const LIST = { 'gpt-6.3-astra': { in: 8, out: 40 }, 'gpt-6.2-sol': { in: 2, out: 10 }, 'gpt-6.1-terra': { in: 1, out: 5 }, 'gpt-6-luna': { in: 0.1, out: 0.5 } }; const listed = m => LIST[String(m || '').replace(/^openai\//, '').replace(/-20\d\d.*$/, '')];
+    const priceOf = model => { const p = cfg().prices[model] || listed(model); return p ? { in: +p.in || 0, out: +p.out || 0 } : { in: 0, out: 0 }; };
     const costOf = (model, tin, tout) => { const p = priceOf(model); return (tin * p.in + tout * p.out) / 1e6; };
     const ledger = () => D.get('ledger', {});
     const addLedger = (model, tin, tout, cost) => { const L = ledger(), d = day(now()); L[d] = L[d] || {}; const r = L[d][model] = L[d][model] || { in: 0, out: 0, cost: 0, calls: 0 }; r.in += tin; r.out += tout; r.cost += cost; r.calls++; const ks = Object.keys(L).sort(); while (ks.length > 60) delete L[ks.shift()]; D.set('ledger', L); };
@@ -191,8 +193,8 @@ DS.plugin({
     };
     const costEditor = el => {
       const c = cfg(); const seen = [...new Set([].concat(...Object.values(ledger()).map(o => Object.keys(o))).concat(Object.keys(c.prices)))].sort();
-      el.innerHTML = '<div class="field"><label>Price table ($ per 1M tokens)</label><div class="hint">Free, keyless and Sim models cost $0 until you set a price. Prices are per model id.</div></div>' +
-        '<table class="u4tbl"><tr><th>model</th><th>in</th><th>out</th></tr>' + seen.map(m => { const p = c.prices[m] || {}; return '<tr><td class="mono xs">' + esc(m) + '</td><td><input class="inp" type="number" min="0" step="0.01" data-m="' + esc(m) + '" data-k="in" value="' + (p.in || 0) + '"></td><td><input class="inp" type="number" min="0" step="0.01" data-m="' + esc(m) + '" data-k="out" value="' + (p.out || 0) + '"></td></tr>'; }).join('') + '</table>' +
+      el.innerHTML = '<div class="field"><label>Price table ($ per 1M tokens)</label><div class="hint">Models without a price count as $0. A few OpenAI list prices are filled in (Jan 2027); change them if yours differ. Prices are per model id.</div></div>' +
+        '<table class="u4tbl"><tr><th>model</th><th>in</th><th>out</th></tr>' + seen.map(m => { const p = c.prices[m] || listed(m) || {}; return '<tr><td class="mono xs">' + esc(m) + '</td><td><input class="inp" type="number" min="0" step="0.01" data-m="' + esc(m) + '" data-k="in" value="' + (p.in || 0) + '"></td><td><input class="inp" type="number" min="0" step="0.01" data-m="' + esc(m) + '" data-k="out" value="' + (p.out || 0) + '"></td></tr>'; }).join('') + '</table>' +
         '<div class="u4row"><input class="inp" data-new placeholder="add model id…"><button class="btn sm" data-add>Add</button></div>' +
         '<div class="u4row"><label class="row" style="gap:8px;flex:1"><input type="checkbox" data-bon ' + (c.budgetOn ? 'checked' : '') + '> Daily budget cap ($)</label><input class="inp" style="max-width:110px" type="number" min="0" step="0.01" data-bud value="' + (+c.budget || 0) + '"></div>' +
         '<div class="hint muted sm">When today\'s spend reaches the cap, new runs are blocked with “budget cap reached”. Off by default.</div>' +

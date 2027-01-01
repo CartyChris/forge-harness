@@ -53,11 +53,13 @@ DS.providers = {
 
 /* ---------- OpenAI-compatible (DeepSeek by default) ---------- */
 DS.openaiProvider = {
-  id: 'openai', label: 'OpenAI-compatible (DeepSeek)', order: 10,
+  id: 'openai', label: 'OpenAI-compatible (DeepSeek)', order: 10, _blind: new Set(),
   available() { const s = Store.settings(); return !!(s.apiKey && s.baseUrl); },
   async stream({ messages, tools, model, signal, onDelta, temperature }) {
     const s = Store.settings(); const base = s.baseUrl.replace(/\/+$/, '');
     if (!/deepseek/i.test(base)) messages = messages.map(m => m && m.reasoning_content !== undefined ? (({ reasoning_content, ...r }) => r)(m) : m);
+    messages = messages.map(m => m && m.native ? (({ native, ...r }) => r)(m) : m);
+    const pics = messages.some(m => m && m.images); const blind = pics && DS.openaiProvider._blind.has(base + '|' + model); if (pics) messages = await DS.images.apply(messages, !blind);
     const body = { model, messages, stream: true, stream_options: { include_usage: true } };
     if (!/reasoner|o1|o3|r1/i.test(model) && temperature != null) body.temperature = temperature;
     if (tools && tools.length) { body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })); body.tool_choice = 'auto'; }
@@ -77,7 +79,7 @@ DS.openaiProvider = {
       }
       throw new Error('Network error: ' + e.message + '. If this is CORS, connect the local bridge (Settings → Bridge) so requests can be proxied.');
     }
-    if (!res.ok) { let t = ''; try { t = await res.text(); } catch (_) {} throw new Error('API ' + res.status + ': ' + t.slice(0, 300)); }
+    if (!res.ok) { let t = ''; try { t = await res.text(); } catch (_) {} const er = Object.assign(new Error('API ' + res.status + ': ' + t.slice(0, 300)), { status: res.status, body: t }); if (pics && !blind && DS.images.refused(er)) { this._blind.add(base + '|' + model); return this.stream(arguments[0]); } throw er; }
     const rd = res.body.getReader(); const dec = new TextDecoder(); let buf = '', content = '', reasoning = '', usage = null; const tcs = [];
     for (;;) {
       const { done, value } = await rd.read(); if (done) break; buf += dec.decode(value, { stream: true });
@@ -91,7 +93,7 @@ DS.openaiProvider = {
       }
     }
     const toolCalls = tcs.filter(Boolean).map((c, i) => ({ id: c.id || uid('call'), name: c.name, args: safeJSON(c.raw), raw: c.raw }));
-    return { content, reasoning, toolCalls, usage };
+    return { content, reasoning, toolCalls, usage, blind: blind || undefined };
   }
 };
 function safeJSON(s) { if (s && typeof s === 'object') return s; try { return JSON.parse(s || '{}'); } catch (_) { try { return JSON.parse(String(s).replace(/,\s*([}\]])/g, '$1')); } catch (e) { return { __parseError: String(s).slice(0, 200) }; } } }

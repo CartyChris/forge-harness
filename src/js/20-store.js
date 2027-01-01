@@ -46,7 +46,7 @@ const Store = DS.store = {
     try { IDB.db = await Promise.race([IDB.open(), sleep(2500).then(() => { throw new Error('idb timeout'); })]); }
     catch (e) { if (lsUsable()) { backend = LS; this.kind = 'localStorage'; } else { backend = MEM; this.kind = 'memory'; this.volatile = true; } }
     this.backend = backend;
-    let st = null; try { st = await backend.get('state'); } catch (_) {}
+    let st = null; try { if (backend === IDB) DS.sync.rev = (await backend.get('rev')) || null; st = await backend.get('state'); } catch (_) {}
     const base = this.defaults();
     if (st) {
       this.state = Object.assign({}, base, st, { settings: Object.assign({}, base.settings, st.settings || {}, { models: Object.assign({}, base.settings.models, (st.settings || {}).models || {}) }), toggles: Object.assign({}, base.toggles, st.toggles || {}), meta: Object.assign({}, base.meta, st.meta || {}) });
@@ -59,7 +59,7 @@ const Store = DS.store = {
       if (!this.state.threads[w.id]) this.state.threads[w.id] = [];
     }
     if (!st) this._dirty.add(this.state.activeWorkspace);
-    return this;
+    DS.sync.start(); return this;
   },
   _migrateLegacy() {
     try {
@@ -73,13 +73,26 @@ const Store = DS.store = {
       this.state.meta.migrated = n; this.state.meta.first = false;
     } catch (e) { console.warn('legacy migration failed', e); }
   },
-  save() { clearTimeout(this._t); this._t = setTimeout(() => this.flush(), 300); },
+  /* a marker that outlives a crash during start-up (kept apart from the state, so starting never rewrites every thread) */
+  async bootMark(on) { const k = 'booting'; try { if (on === undefined) return !!(await this.backend.get(k)); if (on) await this.backend.set(k, now()); else await this.backend.del(k); } catch (_) {} return false; },
+  /* saving copies the whole state, so big workspaces save less often: at most ~5% of the time goes into it */
+  save() { const due = this._t ? this._due : (this._due = now() + Math.min(4000, Math.max(300, (this._cost || 0) * 20))); if (!this._t) this._t = setTimeout(() => this.flush(), Math.max(0, due - now())); },
   async flush() {
     clearTimeout(this._t); this._t = null; if (!this.state || !this.backend) return;
     try {
-      await this.backend.set('state', JSON.parse(JSON.stringify(this.state)));
+      /* IndexedDB: one transaction that also merges what another tab saved (21-sync.js). It copies the state itself, synchronously, inside put. */
+      if (this.backend === IDB) { const ch = await DS.sync.exchange(true); if (ch) DS.sync.tell(ch); if (DS.sync.bc) DS.sync.bc.postMessage({ tab: DS.sync.tab }); return; }
+      const t0 = performance.now(); await this.backend.set('state', JSON.parse(JSON.stringify(this.state))); this._cost = performance.now() - t0;
       for (const id of [...this._dirty]) { this._dirty.delete(id); await this.backend.set('files:' + id, this.files[id] || {}); }
-    } catch (e) { if (this.backend !== MEM) { this.backend = MEM; this.kind = 'memory'; this.volatile = true; DS.bus && DS.bus.emit('store:volatile'); return this.flush(); } if (!this._warned) { this._warned = true; DS.ui && DS.ui.toast('Could not save (storage full?)', 'err'); } }
+    } catch (e) { if (this.backend !== MEM) { this._lost = this.backend; this._why = (e && (e.name + ': ' + e.message)) || String(e); DS.kernel && DS.kernel.log('error', 'store', 'saving failed — ' + this._why); this.backend = MEM; this.kind = 'memory'; this.volatile = true; DS.bus && DS.bus.emit('store:volatile'); return this.flush(); } if (!this._warned) { this._warned = true; DS.ui && DS.ui.toast('Could not save (storage full?)', 'err'); } }
+  },
+  /* storage failed earlier in this session: try it again (when the page comes back, or from the notice) and write everything */
+  async rescue() { if (!this._lost || this._rescuing) return !this.volatile; this._rescuing = true; const b = this._lost; try { if (b === IDB) { IDB.db = null; await DS.sync.exchange(true); } else await b.set('state', JSON.parse(JSON.stringify(this.state))); this.backend = b; this.kind = b === IDB ? 'idb' : 'localStorage'; this.volatile = false; this._lost = null; Object.keys(this.files).forEach(id => this._dirty.add(id)); for (const [k, v] of MEM.m) if (k.startsWith('img:')) await b.set(k, JSON.parse(v)); DS.bus.emit('store:volatile'); await this.flush(); return !this.volatile; } catch (e) { DS.kernel.log('warn', 'store', 'storage is still not available: ' + e.message); return false; } finally { this._rescuing = false; } },
+  /* everything as one object without keys and tokens */
+  async exportData() {
+    const st = JSON.parse(JSON.stringify(this.state)); st.settings.apiKey = ''; st.settings.bridgeToken = '';
+    (function redact(o, d) { if (!o || typeof o !== 'object' || d > 8) return; for (const k of Object.keys(o)) { if (/(^|_|-)(api)?keys?$|token|secret|password|authorization|^headers$/i.test(k) && typeof o[k] === 'string') o[k] = ''; else if (/^keys$|apiKeys|secrets|^headers$/i.test(k) && o[k] && typeof o[k] === 'object') { for (const j of Object.keys(o[k])) o[k][j] = typeof o[k][j] === 'string' ? '' : o[k][j]; } else redact(o[k], d + 1); } })({ bag: st.pluginDataBag, mcp: st.settings.mcp }, 0);
+    const images = {}; for (const id of (st.meta && st.meta.images) || []) { const u = await DS.images.url({ id }); if (u) images[id] = u; } return { state: st, files: this.files, images };
   },
   flushSync() { /* best effort on unload: localStorage mirror of the small state */ if (this.kind === 'memory') return; try { if (this.kind === 'localStorage') { localStorage.setItem('ds-forge:state', JSON.stringify(this.state)); } } catch (_) {} this.flush(); },
   settings() { return this.state.settings; },
@@ -89,7 +102,7 @@ const Store = DS.store = {
   /* per-plugin persistent bag */
   pluginData(name) {
     const bag = () => (this.state.pluginDataBag[name] || (this.state.pluginDataBag[name] = {}));
-    return { get: (k, d) => (k in bag() ? bag()[k] : d), set: (k, v) => { bag()[k] = v; Store.save(); return v; }, del: k => { delete bag()[k]; Store.save(); }, all: () => bag() };
+    return { get: (k, d) => (k in bag() ? bag()[k] : d), set: (k, v) => { bag()[k] = v; DS.sync.bags.add(name); Store.save(); return v; }, del: k => { delete bag()[k]; DS.sync.bags.add(name); Store.save(); }, all: () => { DS.sync.bags.add(name); return bag(); } };
   },
   /* threads */
   threads() { const id = this.state.activeWorkspace; return this.state.threads[id] || (this.state.threads[id] = []); },

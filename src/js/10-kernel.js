@@ -23,7 +23,7 @@ DS.POINTS = {
   theme:         { helper: 'theme',         summary: 'A colour theme (CSS variable overrides).', shape: '{ id, label, dark:boolean, vars:{ "--bg":"#000", "--accent":"#0f0", … } }' },
   statusItem:    { helper: 'status',        summary: 'A segment in the status bar.', shape: '{ id, align:"left|right", order?, text()→string, onClick?(), events?:["trace"] }' },
   composerAction:{ helper: 'composerAction',summary: 'An entry in the composer “+” menu.', shape: '{ id, icon, label, desc?, run(cctx) }' },
-  composerPill:  { helper: 'pill',          summary: 'A pill next to the composer: a toggle (state in DS.state.toggles) or, with run(), a one-tap action.', shape: '{ id, label, icon?, default?, title?, run?() }' },
+  composerPill:  { helper: 'pill',          summary: 'A pill next to the composer: a toggle (state in DS.state.toggles) or, with run(), a one-tap action.', shape: '{ id, label, icon?, default?, title?, run?(), on?()→bool }' },
   mention:       { helper: 'mention',       summary: 'An @-mention provider: autocomplete + context resolution.', shape: '{ id, search(query)→[{label,hint?,desc?,insert}], resolve?(token)→{name,text} }' },
   messageAction: { helper: 'messageAction', summary: 'A button under assistant messages.', shape: '{ id, icon, label, when?(msg), run(msg, mctx) }' },
   settings:      { helper: 'settings',      summary: 'A section in the Settings view.', shape: '{ id, title, order?, render(el) }' },
@@ -38,6 +38,7 @@ DS.POINTS = {
   previewer:     { helper: 'previewer',     summary: 'Renders a file type in the Files view.', shape: '{ id, match(path)→bool, render(el, file) }' },
   intent:        { helper: 'intent',        summary: 'Teaches the offline Sim model a new behaviour (works without an API key).', shape: '{ id, match(text)→bool, script(text, sctx)→[{say?, tool?:{name,args}|(prev)=>…, final?:(results)=>string}] }' },
   suggestion:    { helper: 'suggest',       summary: 'A starter card on the empty thread.', shape: '{ id, emoji, title, sub?, prompt | run() }' },
+  messagePart:   { helper: 'messagePart',   summary: 'Draws one kind of block inside an answer (parts with a type of your own).', shape: '{ type, render(el, part, msg, thread), step?:bool }  push {type, …} to msg.parts and emit msg:update' },
   threadAction:  { helper: 'threadAction',  summary: 'An item in a thread’s ⋯ menu.', shape: '{ id, icon?, label, run(thread) }' },
   catalogEntry:  { helper: 'catalog',       summary: 'An installable plugin in the Catalog tab.', shape: '{ id, title, description, tags?, permissions?, source | url }' },
   railAction:    { helper: 'rail',          summary: 'An icon in the always-visible left rail (tap = run()).', shape: '{ id, icon /*DS.icons key or svg*/, label, group?:"top|forge|bottom", order?, run(), badge?()→string, active?()→bool }' },
@@ -128,7 +129,7 @@ class Kernel {
     const rec = {
       name: def.name, title: def.title || def.name, description: def.description || '', version: def.version || '0.1.0',
       author: def.author || '', tags: def.tags || [], permissions: def.permissions || [], requires: def.requires || [],
-      apply: def.apply, dispose: def.dispose, origin: meta.origin || (DS.booted ? 'runtime' : 'builtin'),
+      apply: def.apply, dispose: def.dispose, origin: meta.origin || (DS.booted && !DS._loading ? 'runtime' : 'builtin'),
       source: meta.source || null, url: meta.url || null, parent: meta.parent || null, locked: !!def.locked,
       disposers: [], provided: [], state: 'loading', error: null, ctx: null, loadedAt: now()
     };
@@ -142,7 +143,7 @@ class Kernel {
     rec.state = 'loading'; rec.error = null; rec.ctx = this.makeCtx(rec);
     try {
       const run = rec.apply ? rec.apply(rec.ctx, DS) : null;
-      const ret = await Promise.race([Promise.resolve(run), new Promise((_, rej) => setTimeout(() => rej(new Error('apply() timed out after 12s')), 12000))]);
+      let ret = run; if (run && typeof run.then === 'function') { let tm; try { ret = await Promise.race([run, new Promise((_, rej) => { tm = setTimeout(() => rej(new Error('apply() timed out after 12s')), 12000); })]); } finally { clearTimeout(tm); } }
       if (typeof ret === 'function') rec.disposers.push(ret);
       rec.state = 'active'; this.log('info', rec.name, 'activated');
     } catch (e) {
@@ -170,7 +171,7 @@ DS.service = n => kernel.service(n); DS.bus = kernel.bus; DS.on = (e, f) => kern
 
 /* ---- plugin declaration: DS.plugin({...}) works for bundled files and live code alike ---- */
 DS._queue = [];
-DS.plugin = def => { if (DS.booted) return kernel.register(def); DS._queue.push(def); return def; };
+DS.plugin = def => { if (DS.booted && !DS._loading) return kernel.register(def); DS._queue.push(def); return def; };
 
 /* ═══════════ userland plugins: ANY source can become a plugin ═══════════
    Three accepted source formats:

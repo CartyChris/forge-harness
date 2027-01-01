@@ -16,7 +16,7 @@ DS.plugin({
     };
     const NO_CHILD = new Set(['spawn_subagent', 'agents_wait', 'agents_status', 'delegate', 'ask_user']);
     const ALWAYS = new Set(['tool_help', 'update_plan', 'use_skill']);
-    const TIME_BUDGET = 5 * 60 * 1000;
+    const budgetMs = () => Math.max(0.02, Math.min(120, +ctx.data.get('minutes', 5) || 5)) * 60000; /* working time per subagent; waiting for a quota or for your approval does not count */
     const groupOf = name => {
       const n = String(name || '');
       if (/^(fs_|repo_map|file_|zip_|read_|search_files)/.test(n)) return 'files';
@@ -47,7 +47,9 @@ DS.plugin({
     const concurrency = () => Math.max(1, Math.min(8, parseInt(ctx.data.get('concurrency', 3), 10) || 3));
 
     /* ---------- usable models (key / keyless / local / sim / plugin provider available) ---------- */
-    function usableModels() {
+    let um = null; /* asked once per role while the list is drawn: the answer cannot change within one turn */
+    const usableModels = () => { if (!um) { um = findModels(); queueMicrotask(() => { um = null; }); } return um; };
+    function findModels() {
       const M = ctx.service('forge.models'); const provs = DS.kernel.list('provider'); const avail = pid => { const p = provs.find(x => x.id === pid); try { return !!p && (!p.available || !!p.available()); } catch (_) { return false; } };
       const out = []; const seen = new Set();
       let cat = []; try { cat = M && M.catalog ? M.catalog() : []; } catch (_) { cat = []; }
@@ -96,10 +98,10 @@ DS.plugin({
         try {
           if (j.status !== 'queued') return result(j);
           j.status = 'running'; j.started = Date.now(); child.agent.status = 'running'; child.agent.started = j.started; emit(j);
-          j.timer = setTimeout(() => stop(j.id, 'timeout'), TIME_BUDGET);
+          let used = 0, t1 = Date.now(); const lim = budgetMs(); j.timer = setInterval(() => { const n = Date.now(); if (!child.paused && !(DS.guard._openThread === child)) used += n - t1; t1 = n; if (used >= lim) stop(j.id, 'timeout'); }, Math.min(1000, lim / 4));
           let msg = null;
           try { msg = await DS.agent.run(child, task, { mode: 'act' }); } catch (e) { j.error = e.message || String(e); }
-          clearTimeout(j.timer);
+          clearInterval(j.timer);
           const m = msg || child.messages.filter(x => x.role === 'assistant').pop();
           const parts = (m && m.parts) || [];
           j.answer = parts.filter(p => p.type === 'text').map(p => p.text).join('\n').trim();
@@ -111,7 +113,7 @@ DS.plugin({
           /* surface the child's file changes in the parent so they can be reviewed / reverted there */
           if (parent && j.files_changed.length) { parent.changes = parent.changes || {}; for (const p of j.files_changed) if (!(p in parent.changes)) parent.changes[p] = child.changes[p]; DS.bus.emit('changes:update', parent); }
         } finally {
-          clearTimeout(j.timer); j.ended = Date.now(); release();
+          clearInterval(j.timer); j.ended = Date.now(); release();
           if (tctx && tctx.signal) tctx.signal.removeEventListener('abort', onAbort);
           Object.assign(child.agent, { status: j.status, ended: j.ended, steps: j.steps, provider: j.provider, model: j.model, answer: String(j.answer || '').slice(0, 2000) });
           simTasks.delete(task); DS.store.save(); emit(j);
@@ -220,7 +222,7 @@ DS.plugin({
 
     /* ---------- UI: role editor (Agents view + Settings) ---------- */
     if (!DS.icons.orgchart) DS.icons.orgchart = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-2h12v2"/></svg>';
-    const CSS = '.ag{max-width:100%;overflow-x:hidden;box-sizing:border-box}.ag *{box-sizing:border-box}.ag .ag-r{border:1px solid var(--line);border-radius:12px;padding:10px;margin:8px 0;background:var(--card)}.ag .ag-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.ag .ag-h b{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}.ag select,.ag input,.ag textarea{width:100%;max-width:100%;min-height:40px;font:inherit;color:var(--text);background:var(--bg-2);border:1px solid var(--line);border-radius:8px;padding:6px 8px}.ag textarea{min-height:56px;resize:vertical}.ag .ag-g{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.ag .ag-g label{display:inline-flex;align-items:center;gap:4px;min-height:40px;padding:0 8px;border:1px solid var(--line);border-radius:999px;font-size:13px}.ag .ag-g input{width:auto;min-height:0}.ag .ag-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.ag .ag-row>*{flex:1 1 140px;min-width:0}.ag .btn{min-height:40px}.ag .ag-t{font-size:12px;color:var(--muted);word-break:break-word}.ag .ag-j{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0;background:var(--card)}.ag .ag-j .ag-task{word-break:break-word;margin:4px 0}.ag .st{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}.ag .st.running{color:var(--accent);border-color:var(--accent-line)}.ag .st.done{color:var(--ok)}.ag .st.error,.ag .st.timeout{color:var(--danger)}.ag .st.stopped{color:var(--warn)}.ag h3{margin:12px 0 4px;font-size:15px}';
+    const CSS = '.ag{max-width:100%;overflow-x:hidden;box-sizing:border-box}.ag *{box-sizing:border-box}.ag .ag-r>*+*{margin-top:8px}.ag .ag-r{content-visibility:auto;contain-intrinsic-size:auto 290px;border:1px solid var(--line);border-radius:12px;padding:10px;margin:8px 0;background:var(--card)}.ag .ag-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.ag .ag-h b{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}.ag select,.ag input,.ag textarea{width:100%;max-width:100%;min-height:40px;font:inherit;color:var(--text);background:var(--bg-2);border:1px solid var(--line);border-radius:8px;padding:6px 8px}.ag textarea{min-height:56px;resize:vertical}.ag .ag-g{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.ag .ag-g label{display:inline-flex;align-items:center;gap:4px;min-height:40px;padding:0 8px;border:1px solid var(--line);border-radius:999px;font-size:13px}.ag .ag-g input{width:auto;min-height:0}.ag .ag-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.ag .ag-row>*{flex:1 1 140px;min-width:0}.ag .btn{min-height:40px}.ag .ag-t{font-size:12px;color:var(--muted);word-break:break-word}.ag .ag-j{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0;background:var(--card)}.ag .ag-j .ag-task{word-break:break-word;margin:4px 0}.ag .st{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}.ag .st.running{color:var(--accent);border-color:var(--accent-line)}.ag .st.done{color:var(--ok)}.ag .st.error,.ag .st.timeout{color:var(--danger)}.ag .st.stopped{color:var(--warn)}.ag h3{margin:12px 0 4px;font-size:15px}';
     function ensureCss() { if (document.getElementById('agents-css')) return; const s = document.createElement('style'); s.id = 'agents-css'; s.textContent = CSS; document.head.appendChild(s); }
     ctx.effect(() => () => { const s = document.getElementById('agents-css'); if (s) s.remove(); });
 
@@ -255,7 +257,7 @@ DS.plugin({
           '<textarea data-k="prompt" placeholder="System prompt add-on" aria-label="Prompt add-on">' + esc(r.prompt || '') + '</textarea><div class="ag-t" data-out></div></div>';
       }
       h += '<div class="ag-row"><input data-new placeholder="New role name (e.g. Designer)" aria-label="New role name"><button class="btn" data-add>Add role</button></div>' +
-        '<div class="ag-row"><label class="ag-t">Max parallel subagents <input type="number" min="1" max="8" data-conc value="' + concurrency() + '"></label></div>';
+        '<div class="ag-row"><label class="ag-t">Max parallel subagents <input type="number" min="1" max="8" data-conc value="' + concurrency() + '"></label><label class="ag-t">Minutes each may work <input type="number" min="1" max="120" data-min value="' + (+ctx.data.get('minutes', 5) || 5) + '"></label></div>';
       el.innerHTML = h;
       el.querySelectorAll('.ag-r').forEach(box => {
         const id = box.dataset.role;
@@ -267,6 +269,7 @@ DS.plugin({
         const d = box.querySelector('[data-del]'); if (d) d.onclick = () => { removeRole(id); renderRoles(el); };
       });
       el.querySelector('[data-add]').onclick = () => { const n = el.querySelector('[data-new]').value.trim(); if (!n) return; setRole(n, { label: n, tools: ['files'], maxSteps: 6 }); renderRoles(el); };
+      el.querySelector('[data-min]').onchange = e => { ctx.data.set('minutes', Math.max(1, Math.min(120, parseFloat(e.target.value) || 5))); };
       el.querySelector('[data-conc]').onchange = e => { ctx.data.set('concurrency', Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 3))); };
     }
     ctx.settings({ id: 'agents', title: 'Agents · roles & models', order: 45, render(el) { el.classList.add('ag'); renderRoles(el); } });

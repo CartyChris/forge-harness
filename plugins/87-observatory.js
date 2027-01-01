@@ -142,7 +142,7 @@ DS.plugin({
           if (url) { const h = host(url); run.sites.set(h, (run.sites.get(h) || 0) + 1); }
         }
         if (name === 'web_search' && Array.isArray(result)) for (const x of result.slice(0, 10)) { const h = host(x.url); if (h) run.sites.set(h, run.sites.get(h) || 0); }
-        if (/^(fs_write|fs_edit|fs_copy|fs_move|app_create)$/.test(name) && !err) {
+        if (/^(fs_write|fs_edit|fs_multi_edit|fs_copy|fs_move|app_create)$/.test(name) && !err) {
           const paths = name === 'app_create' && result && Array.isArray(result.files) ? result.files : [a.path || a.to || (result && result.path)].filter(Boolean);
           for (const p of paths) { const pth = typeof p === 'string' ? p : p.path; if (!pth) continue; const f = run.files.get(pth) || { writes: 0, bytes: 0, t0: t }; f.writes++; f.t = t; f.bytes = String(a.content || a.html || (p && p.content) || '').length || f.bytes; run.files.set(pth, f); }
           const entry = name === 'app_create' && result ? result.entry : (/\.html?$/i.test(a.path || '') ? a.path : null);

@@ -55,14 +55,18 @@ DS.plugin({ name: 'core.commands', title: 'Slash commands', description: '/help 
   ctx.command({ name: 'theme', args: 'name', desc: 'Switch theme', run(a, c) { const t = DS.kernel.list('theme').find(x => x.id === a.trim()); if (!t) return c.reply('Themes: ' + DS.kernel.list('theme').map(x => '`' + x.id + '`').join(', ')); Store.settings().theme = t.id; Store.save(); DS.shell.applyTheme(); c.reply('Theme → **' + t.label + '**'); } });
   ctx.command({ name: 'bridge', desc: 'Open the local bridge panel', run: () => DS.views.bridgeSheet() });
   ctx.command({ name: 'plugin', args: '<idea>', desc: 'Have the agent write a plugin for you', run(a, c) { if (!a.trim()) { DS.shell.show('plugins'); const m = DS.shell.mounted.get('plugins'); m && m.el._open && m.el._open('add'); return; } c.send('Write a Forge plugin: ' + a.trim() + '. Load the plugin-authoring skill first, then call plugin_create.'); } });
+  ctx.command({ name: 'compact', args: '[what to keep]', desc: 'Summarise this conversation so the model has room again', async run(a, c) { const th = Store.activeThread(); if (!th || !th.messages.length) return ui.toast('Nothing to summarise yet', 'info'); ui.toast('Summarising…', 'info'); const r = await DS.agent.compactNow(th, a.trim()); DS.threadView.renderAll(); ui.toast(r.done ? 'Summarised: ' + Math.round(r.before / 1000) + 'k characters became ' + Math.max(1, Math.round(r.after / 1000)) + 'k' : 'Already short enough', 'ok', 4000); } });
+  ctx.command({ name: 'context', desc: 'What fills the model’s memory right now', run() { DS.threadView.contextSheet(); } });
   ctx.command({ name: 'goal', args: '<text>', desc: 'Set a goal the agent keeps in mind', run(a, c) { const t = Store.activeThread() || Store.newThread(); t.goal = a.trim() || null; t.plan = t.plan || { steps: [], status: 'active' }; t.plan.goal = t.goal || ''; Store.save(); DS.threadView.renderPlan(); c.reply(t.goal ? 'Goal set: **' + t.goal + '**' : 'Goal cleared.'); } });
 } });
 
 DS.plugin({ name: 'core.composer', title: 'Composer extras', description: '@file mentions, upload, Think pill.', apply(ctx) {
   ctx.mention({ id: 'file', async search(q) { const files = await DS.fs.walk('/', 400); const lq = q.toLowerCase(); return files.filter(f => !lq || f.toLowerCase().includes(lq)).slice(0, 8).map(f => ({ label: f, desc: 'attach file', attach: { name: f, text: async () => (await DS.fs.read(f)).content } })); } });
   ctx.composerAction({ id: 'attach-ws', icon: 'file', label: 'Attach a workspace file', desc: 'type @ to search', run: c => c.insert('@') });
-  ctx.composerAction({ id: 'upload', icon: 'clip', label: 'Upload text from device', run: c => { const f = el('input', { type: 'file', multiple: 'multiple' }); f.onchange = async () => { for (const file of f.files) { if (file.size > 400000) { ui.toast(file.name + ' is too large (400 KB max)', 'warn'); continue; } c.addContext(file.name, await file.text()); } }; f.click(); } });
+  ctx.composerAction({ id: 'upload', icon: 'clip', label: 'Add pictures or files from this device', run: () => { const f = el('input', { type: 'file', multiple: 'multiple' }); f.onchange = () => DS.threadView.addFiles([...f.files]); f.click(); } });
+  if ('ontouchstart' in window) ctx.composerAction({ id: 'camera', icon: 'image', label: 'Take a photo', run: () => { const f = el('input', { type: 'file', accept: 'image/*', capture: 'environment' }); f.onchange = () => DS.threadView.addFiles([...f.files]); f.click(); } });
   ctx.pill({ id: 'think', label: 'Think', icon: 'atom', title: 'Use the planner/reasoning model for every step' });
+  ctx.pill({ id: 'marathon', label: 'Long run', icon: 'redo', title: 'Keep going until the plan is finished: past the step limit, and through rate limits by waiting for free quota' });
   /* Think: the core DeepSeek slot swaps to the planner model; catalog providers turn on their own thinking/reasoning switch instead (see forge.providers buildBody) — never send a DeepSeek model name to another provider */
   ctx.hook('beforeModel', p => { if (DS.store.state.toggles.think && DS.providers.pick(p.thread).id === 'openai') p.model = DS.agent.model('planner'); });
 } });
@@ -75,7 +79,7 @@ DS.plugin({ name: 'core.threads', title: 'Thread actions', apply(ctx) {
 } });
 
 DS.plugin({ name: 'core.status', title: 'Status bar', apply(ctx) {
-  ctx.status({ id: 'model', align: 'left', order: 1, text: () => (DS.providers.isLive() ? '◆ ' + DS.agent.model('executor') : (DS.providers.pick().id === 'free-fallback' ? '⇄ free fallback' : '◇ offline sim')) });
+  ctx.status({ id: 'model', align: 'left', order: 1, text: () => { const l = DS.shell.modelLabel(Store.activeThread()); return (l === 'free fallback' ? '⇄ ' : /^offline/.test(l) ? '◇ ' : '◆ ') + l; }, onClick: () => { const m = DS.service('forge.models'); if (m && m.openPicker) m.openPicker(); } });
   ctx.status({ id: 'tier', align: 'left', order: 2, text: () => 'tier: ' + Guard.tier(Store.activeThread()).label, onClick: () => DS.views.tierSheet() });
   ctx.status({ id: 'bridge', align: 'left', order: 3, text: () => 'bridge ' + (DS.bridge.online ? '●' : '○'), onClick: () => DS.views.bridgeSheet() });
   ctx.status({ id: 'taint', align: 'left', order: 4, text: () => { const t = Store.activeThread(); return t && t.taint && t.taint !== 'low' ? '⚠ taint ' + t.taint : ''; } });

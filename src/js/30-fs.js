@@ -4,12 +4,32 @@ function normPath(p) {
   const out = []; for (const part of s.split('/')) { if (!part || part === '.') continue; if (part === '..') { out.pop(); continue; } out.push(part); }
   return '/' + out.join('/');
 }
-const globToRe = g => new RegExp('^' + String(g).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0001').replace(/\*/g, '[^/]*').replace(/\u0001/g, '.*').replace(/\?/g, '[^/]') + '$', 'i');
+/* find the text a model wants to replace even when it got the whitespace slightly wrong (the most common reason an edit fails).
+   exact → same lines ignoring trailing spaces / CRLF → same lines ignoring indentation (the new text is re-indented). Never guesses between two places. */
+const patchText = (text, old, neu, all) => {
+  if (!old) throw new Error('`old` is empty'); const n = text.split(old).length - 1;
+  if (n === 1 || (n > 1 && all)) return { text: all ? text.split(old).join(neu) : text.replace(old, () => neu), count: all ? n : 1, how: 'exact' };
+  if (n > 1) throw new Error('`old` matches ' + n + ' places; add context or set replace_all');
+  const eol = /\r\n/.test(text) ? '\r\n' : '\n'; const T = text.split(/\r?\n/); let O = String(old).split(/\r?\n/), N = String(neu).split(/\r?\n/);
+  while (O.length > 1 && !O[0].trim()) { O.shift(); if (N.length && !N[0].trim()) N.shift(); } while (O.length > 1 && !O[O.length - 1].trim()) { O.pop(); if (N.length > 1 && !N[N.length - 1].trim()) N.pop(); }
+  const tries = [['spaces', s => s.replace(/\s+$/, '')], ['indent', s => s.trim()]];
+  if (O.join('').trim().length > 2) for (const [how, f] of tries) {
+    const o = O.map(f), at = []; for (let i = 0; i + o.length <= T.length; i++) { let k = 0; while (k < o.length && f(T[i + k]) === o[k]) k++; if (k === o.length) { at.push(i); i += o.length - 1; } }
+    if (at.length > 1 && !all) throw new Error('`old` matches ' + at.length + ' places; add context or set replace_all'); if (!at.length) continue;
+    const ind = s => (s.match(/^[ \t]*/) || [''])[0]; const out = T.slice();
+    for (const i of at.slice().reverse()) { let ins = N; if (how === 'indent') { const k = O.findIndex(x => x.trim()); const from = ind(O[k]), to = ind(T[i + k]); if (from !== to) ins = N.map(l => !l.trim() ? l : l.startsWith(from) ? to + l.slice(from.length) : to + l.trimStart()); } out.splice(i, O.length, ...ins); }
+    return { text: out.join(eol), count: at.length, how };
+  }
+  /* not there: show the closest line, so the next try can be right */
+  const key = (O.map(s => s.trim()).sort((a, b) => b.length - a.length)[0] || '').slice(0, 200); const bag = s => new Set(s.toLowerCase().match(/\w+/g) || []); const kb = bag(key); let best = 0, line = -1; T.forEach((l, i) => { const b = bag(l); let c = 0; b.forEach(w => { if (kb.has(w)) c++; }); const sc = c / Math.sqrt(Math.max(1, kb.size * b.size)); if (sc > best) { best = sc; line = i; } });
+  throw new Error('`old` text not found' + (best > 0.45 ? '. The closest part is around line ' + (line + 1) + ':\n' + T.slice(Math.max(0, line - 2), line + 4).join('\n').slice(0, 800) : '; read the file again and copy the text exactly'));
+};
+const globToRe = g => new RegExp('^' + String(g).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\?/g, '\u0003').replace(/\*\*\//g, '\u0002').replace(/\*\*/g, '\u0001').replace(/\*/g, '[^/]*').replace(/\u0001/g, '.*').replace(/\u0002/g, '(?:.*/)?').replace(/\u0003/g, '[^/]') + '$', 'i');
 const FS = DS.fs = {
   norm: normPath,
   backend() { const w = Store.ws(); return (w && w.backend) || { type: 'mem' }; },
   isBridge() { return this.backend().type === 'bridge'; },
-  isBinary(content) { return typeof content === 'string' && /^data:[^;,]+(;[^,]*)?,/.test(content.slice(0, 80)); },
+  isBinary(content) { return typeof content === 'string' && /^data:[^;,]+(;[^,]*)?,/.test(content.slice(0, 200)); },
   _emit(path, kind) { DS.bus.emit('fs:change', { path, kind }); },
   async list(dir = '/') {
     dir = normPath(dir);
@@ -54,6 +74,9 @@ const FS = DS.fs = {
     while (q.length && out.length < limit) { const d = q.shift(); let ents = []; try { ents = await this.list(d); } catch (_) {} for (const e of ents) { if (/^(node_modules|\.git)$/.test(e.name)) continue; if (e.type === 'dir') q.push(e.path); else out.push(e.path); } }
     return out;
   },
+patch: patchText,
+  /* file names by pattern, newest first */
+  async glob(pattern, dir = '/', max = 200) { const pat = String(pattern || '*').replace(/^\.?\//, ''); const re = globToRe(pat.includes('/') ? '/' + pat : '**/' + pat); const base = normPath(dir) === '/' ? '' : normPath(dir); const all = await this.walk(dir, 5000); const hit = all.filter(f => re.test(f.slice(base.length)) || (pat.startsWith('**/') && re.test('/x' + f.slice(base.length)))); const t = f => { const x = !this.isBridge() && Store.wsFiles()[f]; return (x && x.mtime) || 0; }; return { files: hit.sort((a, b) => t(b) - t(a)).slice(0, max), total: hit.length }; },
   async search(query, { dir = '/', regex = false, glob = null, max = 80, ci = true } = {}) {
     if (this.isBridge()) { try { return (await DS.bridge.call('grep', { pattern: query, path: normPath(dir), regex, glob, max, ci })).matches; } catch (e) { if (!/unknown op/.test(e.message)) throw e; } }
     let re; try { re = regex ? new RegExp(query, ci ? 'i' : '') : null; } catch (e) { throw new Error('bad regex: ' + e.message); }

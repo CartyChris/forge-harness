@@ -32,6 +32,7 @@ const Guard = DS.guard = {
     if (rule === 'deny') return { allowed: false, reason: 'tier “' + t.label + '” forbids ' + action };
     if (rule === 'ask') {
       if (thread && thread.allow && thread.allow[action] && !why) return { allowed: true, cached: true };
+      const key = this.ruleKey(action, detail); if (key && !why && this.ruleHit(action, detail)) return { allowed: true, cached: true, rule: true };
       /* optional reviewer (Codex "auto_review"): a plugin may set DS.guard.reviewer = async req → {decision:'allow'|'deny'|'ask', reason}.
          Never consulted for lethal-trifecta / Rule-of-Two asks — those always reach a human. */
       if (this.reviewer && !human && !/trifecta|Rule of Two|quarantine/i.test(why)) {  /* guardRule {ask, human:true} = a person must decide */
@@ -41,17 +42,28 @@ const Guard = DS.guard = {
       }
       const r = await this.ask({ action, detail, thread, tool: toolName, tier: t, why });
       DS.bus.emit('approval:result', { action, tool: toolName, thread, allowed: !!r.allow, always: !!r.always, why });
+      if (r.allow && r.rule && key && !why) { const s2 = Store.settings(); s2.allowRules = (s2.allowRules || []).filter(x => x.action !== action || x.key !== key).concat({ action, key, ts: now() }); Store.save(); return { allowed: true }; }
       if (r.allow && r.always && thread && !why) { thread.allow = thread.allow || {}; thread.allow[action] = true; Store.save(); }
       return { allowed: r.allow, reason: r.allow ? '' : 'denied by you' };
     }
     return { allowed: true };
   },
+  /* “always allow this command / this site”: narrower than allowing every command in the thread, and remembered.
+     Only for a plain command (nothing chained, piped or substituted) and for https pages. Anything a rule flags still asks. */
+  ruleKey(action, d) {
+    d = d || {}; if (action === 'shell') { const c = String(d.cmd || '').trim(); if (!c || /[;&|<>`$\n\\(){}]/.test(c)) return ''; const w = c.split(/\s+/); if (/[\/="']/.test(w[0]) || /^(sudo|su|doas|rm|rmdir|dd|mkfs|chmod|chown|kill|killall|pkill|curl|wget|ssh|scp|sftp|rsync|nc|bash|sh|zsh|fish|eval|exec|env|xargs|find|fd|node|python[\d.]*|perl|ruby|php|npx|bunx|uvx|pipx|cp|mv|ln|tee|sed|awk|install|truncate|crontab|at|open|osascript|defaults|launchctl|systemctl|service|shutdown|reboot|nohup|time|watch|parallel|docker|podman|kubectl)$/.test(w[0])) return ''; 
+      /* tools with many commands: remember the exact subcommand (and the script name for “run”), never the whole tool, and never one that runs whatever it is given */
+      if (/^(git|npm|pnpm|yarn|bun|cargo|go|pip3?|uv|make|deno|dotnet|mvn|gradle)$/.test(w[0])) { const a = w[1]; if (!a || a.startsWith('-') || /^(exec|dlx|x|eval|config|filter-branch|submodule|bisect|rebase|difftool|mergetool)$/.test(a) || (a === 'run' && /^(go|uv|deno|cargo|dotnet)$/.test(w[0]))) return ''; if (a === 'run' || a === 'run-script') return w[2] && !w[2].startsWith('-') ? w.slice(0, 3).join(' ') : ''; return w[0] + ' ' + a; }
+      return w[0]; }
+    if (action === 'net') { const u = (d.args && (d.args.url || d.args.href)) || d.url || (/^https:/.test(d.path || '') ? d.path : ''); try { const x = new URL(u); return x.protocol === 'https:' ? x.hostname : ''; } catch (_) { return ''; } } return '';
+  },
+  ruleHit(action, d) { const k = this.ruleKey(action, d); return !!k && (Store.settings().allowRules || []).some(r => r.action === action && r.key === k); },
   _stops: new WeakMap(),
   ask(req) {
     const gen = req.thread ? (this._stops.get(req.thread) || 0) : 0;
     this._queue = this._queue.then(() => new Promise(resolve => {
       if (req.thread && (this._stops.get(req.thread) || 0) !== gen) return resolve({ allow: false, always: false });  /* its run was stopped while queued */
-      let settled = false; const finish = (allow, always, close) => { if (settled) return; settled = true; this._openClose = null; this._openThread = null; if (close) close(); resolve({ allow, always }); };
+      let settled = false; const finish = (allow, always, close, rule) => { if (settled) return; settled = true; this._openClose = null; this._openThread = null; if (close) close(); resolve({ allow, always, rule }); };
       const d = req.detail || {}; const body = el('div');
       const label = { write: 'Edit files', shell: 'Run a command', net: 'Use the network', exec: 'Run code' }[req.action] || req.action;
       let preview = '';
@@ -60,6 +72,7 @@ const Guard = DS.guard = {
       else preview = '<pre class="appr-pre">' + esc(JSON.stringify(d.args || d, null, 2).slice(0, 1400)) + '</pre>';
       body.innerHTML = '<div class="appr-top"><span class="chip warn">' + esc(label) + '</span><span class="muted mono">' + esc(req.tool || '') + '</span></div>' + (d.path ? '<div class="appr-path mono">' + esc(d.path) + '</div>' : '') + preview +
         '<div class="appr-note">Tier <b>' + esc(req.tier.label) + '</b> asks before this action' + (req.why ? ' — <b>' + esc(req.why) + '</b>' : '') + '.</div>';
+      const key = !req.why && this.ruleKey(req.action, req.detail); if (key) { const b = el('button', { class: 'btn sm appr-rule' }); b.textContent = req.action === 'net' ? 'Always allow ' + key : 'Always allow “' + key + '”'; b.onclick = () => finish(true, false, sh.close, true); body.appendChild(b); }
       const sh = ui.sheet({ title: 'Approval needed', node: body, actions: [
         { label: 'Deny', danger: true, onClick: c => finish(false, false, c) },
         ...(req.why ? [] : [{ label: 'Allow for thread', onClick: c => finish(true, true, c) }]),

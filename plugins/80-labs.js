@@ -242,7 +242,7 @@ DS.plugin({
     let engine = null, engineModel = '';
     const WEBLLM_MODELS = ['Qwen2.5-0.5B-Instruct-q4f16_1-MLC', 'Llama-3.2-1B-Instruct-q4f16_1-MLC'];
     ctx.provider({
-      id: 'webllm_local', label: 'WebLLM (local WebGPU)', route: 'local', models: WEBLLM_MODELS,
+      id: 'webllm_local', label: 'WebLLM (local WebGPU)', route: 'local', private: true, models: WEBLLM_MODELS,
       available: () => !!(typeof navigator !== 'undefined' && navigator.gpu),
       async stream({ messages, model, signal, onDelta }) {
         if (!navigator.gpu) throw new Error('WebLLM needs WebGPU, which this browser does not expose (iOS Safari < 26 or file preview apps). Pick a cloud provider instead.');

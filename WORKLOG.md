@@ -1,4 +1,7 @@
 # Forge worklog / resume note
+2027-01-01
+- Round 9 on branch upgrade/round-9 (see changelogs/ROUND9_CHANGELOG.md). Main untouched.
+
 2026-12-26
 - Stage 1 done: Traces overlap reproduced (Observatory view stayed display:flex) and fixed in src/shell.html.
 - Stage 2 next: audit all views at 320/390/844x390/930x920/1440x900 (sidebar h-scroll seen in user screenshot).

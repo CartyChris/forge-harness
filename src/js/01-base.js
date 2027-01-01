@@ -18,3 +18,4 @@ DS.fmtDur = ms => { ms = Number(ms); if (!isFinite(ms) || ms < 0) return '—'; 
 DS.fmtTime = t => new Date(t).toLocaleTimeString([], { hour12: false });
 DS.hash = s => { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
 DS.estTokens = s => Math.ceil(String(s || '').length / 3.8);
+DS._look = window.__look || null;
