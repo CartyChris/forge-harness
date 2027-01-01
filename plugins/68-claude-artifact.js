@@ -117,7 +117,7 @@ DS.plugin({
         let frame = null, path = '';
         const part = last && last.role === 'assistant' ? (last.parts || []).filter(p => p.type === 'tool' && p.status === 'ok' && /^app_(inspect|create)$/.test(p.name)).pop() : null;
         if (part && seenFrame.get(thread) !== part.id) { path = (part.result && (part.result.entry || part.result.path)) || (part.args && part.args.path) || ''; const ob = DS.service('forge.observe'); const f = ob && ob.lastFrame ? await ob.lastFrame(path) : null; frame = f && fits(await toBlob(f.img)); if (frame) seenFrame.set(thread, part.id); }
-        for (const x of (um && Array.isArray(um.attachments) ? um.attachments : [])) { if (out.length >= (frame ? max - 1 : max)) break; const bl = fits(await toBlob(x && (x.blob || x.dataUrl || x.img || x.url || x.data || x))); if (bl) out.push(bl); }
+        for (const x of (um && Array.isArray(um.attachments) ? um.attachments : [])) { if (out.length >= (frame ? max - 1 : max)) break; const bl = fits(await toBlob(x && (x.blob || x.dataUrl || x.img || x.url || x.data || (x.id && x.type === 'image' ? await DS.images.url(x) : x)))); if (bl) out.push(bl); }
         const n = out.length; const t = turns[turns.length - 1];
         if (n) t.content += '\n\n[FORGE] ' + n + ' image(s) attached by the user.';
         if (frame) { out.push(frame); t.content += '\n\n[FORGE] The last attached image is a screenshot of the running app ' + path + '. Judge it visually: layout, contrast, clipping, blank areas.'; }

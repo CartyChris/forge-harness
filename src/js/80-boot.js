@@ -74,5 +74,6 @@ DS.boot = async function () {
   if (safe) ui.toast('Safe mode: user plugins were not loaded. Fix or remove them in Plugins.', 'warn', 6000);
   if (Store.settings().autoBridge && Store.settings().bridgeUrl) DS.bridge.connect().catch(() => {});
   DS.kernel.log('info', 'boot', 'chat on screen in ' + DS.usableAt + 'ms · ready in ' + Math.round(performance.now() - t0) + 'ms · ' + DS.kernel.activeCount() + ' plugins');
+  setTimeout(() => DS.images.gc().catch(() => {}), 20000);
   DS.ready = true; DS._readyNow(); DS.bus.emit('ready');
 };

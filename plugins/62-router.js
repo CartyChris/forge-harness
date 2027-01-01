@@ -184,8 +184,10 @@ DS.plugin({
         return {};
       } finally { if (tm) clearTimeout(tm); if (unlink) unlink(); }
     }
+    /* a message with a picture goes to models that can see first */
+    const sighted = (cands, opts) => { if (!(opts.messages || []).some(m => m && m.images)) return cands.slice(); const C = DS.service('forge.providers.core'); const r = c => { const v = c.provider === 'claude_artifact' ? true : C && C.sees ? C.sees(c.provider, c.model) : undefined; return v === true ? 0 : v === false ? 2 : 1; }; return cands.map((c, i) => [r(c), i, c]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]); };
     async function attempt(cands, opts, buffer, tried) {
-      const q = cands.slice();
+      const q = sighted(cands, opts);
       while (q.length) {
         const c = q.shift(); const p = ready(c, tried); if (!p) continue;
         const o = await runOne(p, c, opts, buffer, tried); if (o.ok) return o; if (o.alt) q.unshift(o.alt);
@@ -195,7 +197,7 @@ DS.plugin({
     /* Hedged start (free fallback only): when the current candidate stays silent for hedgeMs, start the next one beside it.
        First token wins; at most two run at once. The built-in Claude provider is never raced. */
     async function attemptHedged(cands, opts, tried, hedgeMs) {
-      const q = cands.slice(); const race = { winner: null, runs: new Set() }; let lastStart = 0;
+      const q = sighted(cands, opts); const race = { winner: null, runs: new Set() }; let lastStart = 0;
       const launch = () => {
         while (q.length) {
           const c = q.shift(); const p = ready(c, tried); if (!p) continue;

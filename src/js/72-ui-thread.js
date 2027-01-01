@@ -10,7 +10,7 @@ const TV = DS.threadView = {
     for (const ev of ['wheel', 'touchstart', 'pointerdown', 'keydown']) this.msgsEl.addEventListener(ev, () => { this._hold = null; }, { passive: true });
     if (window.ResizeObserver) new ResizeObserver(() => { const th = Store.activeThread(); if (this.stick && th && th.messages.length) this.msgsEl.scrollTop = this.msgsEl.scrollHeight; }).observe(this.inEl); /* late growth (images, plugin buttons) keeps the bottom pinned */
     const b = DS.bus;
-    b.on('thread:switch', () => this.renderAll()); b.on('workspace:switch', () => this.renderAll());
+    b.on('thread:switch', () => { this.renderAll(); if (this.ta) this.syncSend(); }); b.on('workspace:switch', () => this.renderAll());
     /* coalesce streaming updates: at most one render per frame (and ≥ 80 ms apart for very long answers) instead of one per token */
     this._pend = new Map(); this._raf = 0; this._last = 0;
     const flush = () => { this._raf = 0; this._last = performance.now(); const ms = [...this._pend.values()]; this._pend.clear(); for (const m of ms) { try { this.updateMsg(m); } catch (e) { console.error(e); } } };
@@ -43,7 +43,7 @@ const TV = DS.threadView = {
   renderAll() {
     if (!this.inEl) return; const th = Store.activeThread(); const keep = !this.stick && th && this._thId === th.id ? this._hold || this.topTurn() : null; this._thId = th && th.id; this.nodes.clear(); /* a reader who scrolled up stays where they are */ this.inEl.innerHTML = '';
     if (!th || !th.messages.length) { this.renderEmpty(); this.renderPlan(); return; }
-    this._bulk = true; const fr = document.createDocumentFragment(); try { for (const m of th.messages) fr.appendChild(this.buildMsg(m, th)); } finally { this._bulk = false; } this.inEl.appendChild(fr); this.inEl.classList.toggle('long', th.messages.length > 30); this.renderPlan();
+    this._bulk = true; const fr = document.createDocumentFragment(); try { const cf = DS.agent._compactFrom(th); th.messages.forEach((m, i) => { if (cf && i === cf) fr.appendChild(this.compactLine(th)); fr.appendChild(this.buildMsg(m, th)); }); if (cf && cf === th.messages.length) fr.appendChild(this.compactLine(th)); } finally { this._bulk = false; } this.inEl.appendChild(fr); this.inEl.classList.toggle('long', th.messages.length > 30); this.renderPlan();
     if (keep && this.nodes.get(keep.id)) this.hold(keep); else this.scroll(true);
   },
   renderEmpty() {
@@ -54,10 +54,33 @@ const TV = DS.threadView = {
   },
   buildMsg(m, th) {
     const n = el('div', { class: 'turn ' + m.role, 'data-id': m.id }); this.nodes.set(m.id, { el: n, parts: [] });
-    if (m.role === 'user') { n.innerHTML = (m.ctx ? '<div class="ctxline">+ context attached</div>' : '') + '<div class="bubble"></div>'; $('.bubble', n).textContent = m.content; }
+    if (m.role === 'user') this.fillUser(n, m, th);
     else this.updateMsg(m, n);
     return n;
   },
+  /* a sent message: its pictures, its text, and Edit / Copy / earlier versions */
+  fillUser(n, m, th) {
+    const pics = (m.attachments || []).filter(a => a && a.type === 'image');
+    n.innerHTML = (m.ctx ? '<div class="ctxline">+ context attached</div>' : '') + (pics.length ? '<div class="upics"></div>' : '') + '<div class="bubble"></div><div class="uacts"></div>'; const bub = $('.bubble', n); bub.textContent = m.content; if (pics.length && m.content === '(see attached pictures)') bub.remove();
+    pics.forEach(a => { const b = el('button', { type: 'button', 'aria-label': 'Open ' + a.name }); const im = new Image(); im.src = a.thumb || a.url || ''; im.alt = a.name; im.loading = 'lazy'; if (a.w) { im.width = a.w; im.height = a.h; } b.appendChild(im); b.onclick = () => DS.images.open(a); $('.upics', n).appendChild(b); });
+    const acts = $('.uacts', n); const V = m.vers; const btn = (ic, label, fn, off) => { const b = el('button', { type: 'button', title: label, 'aria-label': label }, DS.icons[ic]); b.disabled = !!off; b.onclick = e => { e.stopPropagation(); fn(); }; acts.appendChild(b); return b; };
+    const idle = () => !DS.agent.isRunning(th) || (ui.toast('Wait until this run ends', 'warn'), false);
+    btn('copy', 'Copy message', () => util.copy(m.content)); btn('edit', 'Edit and send again', () => { if (idle()) this.editUser(n, m, th); });
+    if (V && V.length > 1) { const i = m.ver || 0; btn('chev', 'Earlier version', () => { if (idle()) this.showVersion(th, m, i - 1); }, i < 1).classList.add('vl'); acts.appendChild(el('span', { class: 'vn' }, (i + 1) + '/' + V.length)); btn('chev', 'Later version', () => { if (idle()) this.showVersion(th, m, i + 1); }, i >= V.length - 1).classList.add('vr'); n.classList.add('hasv'); }
+    bub.onclick = () => { if (String(getSelection()).length) return; n.classList.toggle('show'); };
+  },
+  /* Versions: a user message keeps every way the thread went on from it. The one on screen lives in thread.messages; the others wait in
+     m.vers[i] = {content, ctx, attachments, tail}. Files in the workspace are not rolled back (that is what checkpoints are for). */
+  branch(th, m) { const i = th.messages.indexOf(m); if (i < 0) return -1; const tail = th.messages.slice(i + 1); const V = m.vers || (m.vers = [{}]); const k = m.ver || 0; V[k] = { content: m.content, ctx: m.ctx, attachments: m.attachments, tail, ts: now() }; if (V.length >= 12) { const old = V.findIndex((x, j) => j !== k); V.splice(old, 1); if (old < k) m.ver = k - 1; } return i; },
+  showVersion(th, m, j) { const i = this.branch(th, m); const v = m.vers && m.vers[j]; if (i < 0 || !v) return; m.content = v.content; m.ctx = v.ctx; m.attachments = v.attachments; m.ver = j; th.messages.splice(i + 1, Infinity, ...(v.tail || [])); m.vers[j] = { ts: v.ts }; if (th.compact && !th.messages.some(x => x.id === th.compact.upto)) delete th.compact; Store.save(); const keep = this.nodes.get(m.id); const y = keep && keep.el.getBoundingClientRect().top; this.stick = false; this.renderAll(); if (y != null) this.hold({ id: m.id, y }); DS.bus.emit('thread:version', { thread: th, msg: m }); },
+  editUser(n, m, th) {
+    if ($('.uedit', n)) return; n.classList.add('editing'); const box = el('div', { class: 'uedit' }, '<textarea aria-label="Edit message"></textarea><div class="row"><span class="xs muted">The old version stays available.</span><span class="sp"></span><button class="btn" data-c>Cancel</button><button class="btn pri" data-s>Send</button></div>'); const ta = $('textarea', box); ta.value = m.content;
+    const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(360, ta.scrollHeight + 2) + 'px'; }; ta.oninput = fit; const end = () => { box.remove(); n.classList.remove('editing'); };
+    $('[data-c]', box).onclick = end; $('[data-s]', box).onclick = () => { const t = ta.value.trim(); if (!t && !(m.attachments || []).length) return; end(); this.resend(th, m, t); };
+    ta.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); end(); } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('[data-s]', box).click(); } };
+    n.appendChild(box); fit(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  },
+  async resend(th, m, text) { if (DS.agent.isRunning(th)) return; const at = th.messages.indexOf(m); if (at < 0) return; const said = th.messages.slice(at + 1).some(x => x.role === 'user' || (x.parts || []).some(p => p.type === 'tool' || (p.type === 'text' && p.text.trim()))); const i = text == null && !said ? at : this.branch(th, m); if (i < 0) return; if (i === at && (text != null || said)) { m.vers.push({}); m.ver = m.vers.length - 1; } /* an attempt that failed before saying anything is not worth keeping */ if (text != null) m.content = text; m.ts = now(); th.messages.splice(i + 1); if (th.compact && !th.messages.some(x => x.id === th.compact.upto)) delete th.compact; this.stick = true; const p = DS.agent.run(th, m.content, { silentUser: true, ctx: m.ctx }); this.renderAll(); this.syncSend(); try { await p; } catch (e) { ui.toast(e.message, 'err'); } this.syncSend(); },
   updateMsg(m, nodeOverride) {
     const rec = this.nodes.get(m.id); let n = nodeOverride || (rec && rec.el);
     if (!n) { const th = Store.activeThread(); if (!th) return; n = this.buildMsg(m, th); this.inEl.appendChild(n); const e0 = $('.empty', this.inEl); if (e0) e0.remove(); }
@@ -153,13 +176,13 @@ const TV = DS.threadView = {
     if (extra.length) { const b = el('button', { class: 'm-more', title: 'More actions', 'aria-label': 'More actions', 'aria-haspopup': 'dialog' }, DS.icons.more); b.onclick = () => ui.menu(extra, 'Message actions'); bar.appendChild(b); }
     const u = m.meta || {}; const mm = $('.mmeta', foot); mm.textContent = '';
     if (u.provider || u.model || u.route) { const route = u.route || (u.provider === 'sim' ? 'sim' : ''); const chip = el('span', { class: 'mchip', title: 'provider · model · route' + (u.gateway ? ' · gateway ' + u.gateway : '') }); chip.textContent = [u.provider === 'sim' ? 'offline sim' : (u.providerName || u.provider), u.provider === 'sim' ? '' : (u.resolvedModel || u.model), route].filter(Boolean).join(' · '); mm.appendChild(chip); }
-    mm.appendChild(document.createTextNode(' ' + [DS.fmtDur((u.endedAt || now()) - (u.startedAt || now())), u.aborted ? 'stopped' : '', u.interrupted ? (u.resumeAt > now() ? 'goes on at ' + new Date(u.resumeAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'cut off when the page closed') : ''].filter(Boolean).join(' · ')));
+    mm.appendChild(document.createTextNode(' ' + [u.blind ? 'this model cannot see pictures' : '', DS.fmtDur((u.endedAt || now()) - (u.startedAt || now())), u.aborted ? 'stopped' : '', u.interrupted ? (u.resumeAt > now() ? 'goes on at ' + new Date(u.resumeAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'cut off when the page closed') : ''].filter(Boolean).join(' · ')));
   },
   async resume() { const th = Store.activeThread(); if (!DS.agent.canResume(th)) return; this.stick = true; const p = DS.agent.resume(th); this.syncSend(); try { await p; } catch (e) { ui.toast(e.message, 'err'); } this.syncSend(); },
   retry() {
-    const th = Store.activeThread(); if (!th || DS.agent.isRunning(th)) return; let i = th.messages.length - 1; while (i >= 0 && th.messages[i].role !== 'user') i--; if (i < 0) return; const u = th.messages[i]; th.messages.splice(i + 1);
-    this.renderAll(); DS.agent.run(th, u.content, { silentUser: true, ctx: u.ctx });
+    const th = Store.activeThread(); if (!th || DS.agent.isRunning(th)) return; let i = th.messages.length - 1; while (i >= 0 && th.messages[i].role !== 'user') i--; if (i < 0) return; this.resend(th, th.messages[i]); /* the answer being replaced stays as an earlier version */
   },
+  compactLine(th) { const n = el('details', { class: 'cline' }, '<summary><span>Earlier messages are summarised for the model</span></summary><div class="ct"></div>'); $('.ct', n).textContent = th.compact.text; return n; },
   /* ---------- plan bar ---------- */
   renderPlan() {
     const pb = $('#planbar', this.root); if (!pb) return; const th = Store.activeThread(); const p = th && th.plan; if (!p || !p.steps || !p.steps.length) { pb.innerHTML = ''; return; }
@@ -172,7 +195,7 @@ const TV = DS.threadView = {
   /* ---------- composer ---------- */
   buildComposer() {
     const c = $('#composer', this.root);
-    c.innerHTML = '<div class="cmp"><div class="ac" id="ac"></div><div class="cmp-box"><div class="ctxbar" id="ctxbar"></div><textarea id="cmp-ta" rows="1" placeholder="' + (innerWidth < 480 ? 'Ask Forge…  / or @' : 'Ask Forge…  ( / commands · @ files )') + '" enterkeyhint="send" autocapitalize="sentences"></textarea><div class="cmp-bar"><button class="cmp-btn" id="cmp-plus" aria-label="Add">' + DS.icons.plusChat.replace('M12 9v6M9 12h6', 'M12 9v6M9 12h6') + '</button><span id="pills" class="row wrap" style="gap:6px"></span><span class="sp"></span><button class="cmp-send stop" id="cmp-stop" aria-label="Stop" hidden>' + DS.icons.stop + '</button><button class="cmp-send" id="cmp-send" aria-label="Send" disabled>' + DS.icons.up + '</button></div></div></div>';
+    c.innerHTML = '<div class="cmp"><div class="ac" id="ac"></div><div class="cmp-box"><div class="ctxbar" id="ctxbar"></div><textarea id="cmp-ta" rows="1" placeholder="' + (innerWidth < 480 ? 'Ask Forge…  / or @' : 'Ask Forge…  ( / commands · @ files )') + '" enterkeyhint="send" autocapitalize="sentences"></textarea><div class="cmp-bar"><button class="cmp-btn" id="cmp-plus" aria-label="Add">' + DS.icons.plusChat.replace('M12 9v6M9 12h6', 'M12 9v6M9 12h6') + '</button><span id="pills" class="row wrap" style="gap:6px"></span><span class="sp"></span><button class="cmp-ring" id="cmp-ring" hidden></button><button class="cmp-send stop" id="cmp-stop" aria-label="Stop" hidden>' + DS.icons.stop + '</button><button class="cmp-send" id="cmp-send" aria-label="Send" disabled>' + DS.icons.up + '</button></div></div></div>';
     this.ta = $('#cmp-ta', c); this.hint = this.ta.placeholder; this.sendBtn = $('#cmp-send', c); this.acEl = $('#ac', c);
     const grow = () => { this.ta.style.height = 'auto'; this.ta.style.height = Math.min(200, this.ta.scrollHeight) + 'px'; this.syncSend(); this.autocomplete(); };
     this.ta.addEventListener('input', grow);
@@ -183,9 +206,24 @@ const TV = DS.threadView = {
     this.sendBtn.onclick = () => { const th = Store.activeThread(); if (th && DS.agent.isRunning(th) && !this.ta.value.trim()) DS.agent.stop(th); else this.submit(); };
     $('#cmp-stop', c).onclick = () => { const th = Store.activeThread(); if (th) DS.agent.stop(th); };
     DS.bus.on('run:end', ({ thread, left }) => { if (left && left.length && thread === Store.activeThread() && !this.ta.value.trim()) { this.ta.value = left.map(q => q.text).join('\n\n'); this.ta.dispatchEvent(new Event('input')); } }); /* typed too late to be read: back into the box, not lost */
+    /* paste a picture, or drop files anywhere on the chat */
+    this.ta.addEventListener('paste', e => { const fl = [...((e.clipboardData && e.clipboardData.files) || [])]; if (fl.length) { e.preventDefault(); this.addFiles(fl); } });
+    const tv = $('.thread-v', this.root); let deep = 0; const has = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files'); const off = () => { deep = 0; tv.classList.remove('dropping'); };
+    tv.addEventListener('dragenter', e => { if (has(e)) { e.preventDefault(); deep++; tv.classList.add('dropping'); } }); tv.addEventListener('dragover', e => { if (has(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }); tv.addEventListener('dragleave', e => { if (has(e) && --deep <= 0) off(); }); tv.addEventListener('drop', e => { if (!has(e)) return; e.preventDefault(); off(); this.addFiles([...e.dataTransfer.files]); });
     $('#cmp-plus', c).onclick = () => this.plusMenu(); this.renderPills(); this.renderCtx();
   },
-  syncSend() { const th = Store.activeThread(); const going = th && DS.agent.isRunning(th), run = going && !this.ta.value.trim(); $('#cmp-stop', this.root).hidden = !going || run; this.ta.placeholder = going ? 'Add something while it works…' : this.hint; this.sendBtn.classList.toggle('stop', !!run); this.sendBtn.innerHTML = run ? DS.icons.stop : DS.icons.up; this.sendBtn.disabled = !run && !this.ta.value.trim() && !this.ctx.length; this.sendBtn.setAttribute('aria-label', run ? 'Stop' : 'Send'); },
+  /* how full the model's memory was at the last request; shown once it is worth knowing */
+  load(th) { const L = th && th.load; if (!L || !L.limit) return 0; const fresh = th.compact && th.compact.ts > L.ts; return fresh ? 0 : Math.min(1, L.used / L.limit); },
+  syncRing() { const b = $('#cmp-ring', this.root); if (!b) return; const th = Store.activeThread(); const p = this.load(th); b.hidden = p < 0.45; if (b.hidden) return; const pc = Math.round(p * 100); b.setAttribute('aria-label', 'Model memory ' + pc + ' percent full'); b.title = 'Model memory ' + pc + '% full'; b.className = 'cmp-ring' + (p > 0.85 ? ' hot' : ''); b.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle class="v" cx="12" cy="12" r="9" stroke-dasharray="' + (p * 56.5).toFixed(1) + ' 57"/></svg>'; b.onclick = () => this.contextSheet(); },
+  contextSheet() {
+    const th = Store.activeThread(); const L = th && th.load; const n = el('div', { class: 'ctxs' });
+    if (!L) { n.innerHTML = '<p class="sm muted">Send a message to a live model first. Then this shows how much of its memory the chat takes.</p>'; return ui.sheet({ title: 'Model memory', node: n }); }
+    const conv = Math.max(0, L.used - L.sys - L.tools); const k = c => Math.max(1, Math.round(c / 3400)) + 'k'; const row = (c, t, v) => '<div class="cx"><i class="' + c + '"></i><span>' + t + '</span><b>' + k(v) + '</b></div>';
+    n.innerHTML = '<div class="cxb"><i class="a" style="width:' + (L.sys / L.limit * 100) + '%"></i><i class="b" style="width:' + (L.tools / L.limit * 100) + '%"></i><i class="c" style="width:' + Math.min(100, conv / L.limit * 100) + '%"></i></div>' + row('a', 'Instructions and skills', L.sys) + row('b', 'Tool descriptions', L.tools) + row('c', 'This conversation', conv) + row('', 'Room this model has', L.limit) + '<p class="xs muted">Estimated in tokens. When it fills up, older messages are summarised by themselves.</p><div class="row wrap" style="gap:8px"><button class="btn pri" data-c>Summarise now</button><button class="btn" data-n>Start fresh with a summary</button></div>';
+    const sh = ui.sheet({ title: 'Model memory', node: n }); const go = async fresh => { sh.close(); ui.toast('Summarising…', 'info'); try { const had = th.compact && { ...th.compact }; await DS.agent.compactNow(th); if (fresh) { const text = th.compact.text; if (had) th.compact = had; else delete th.compact; const t = Store.newThread(th.title + ' (continued)'); t.titled = true; t.messages.push({ id: uid('m'), role: 'user', content: 'Summary of our earlier conversation, to go on from:\n\n' + text, ts: now() }, { id: uid('m'), role: 'assistant', parts: [{ type: 'text', text: 'Got it. What is next?' }], api: [{ role: 'assistant', content: 'Got it. What is next?' }], ts: now(), meta: { startedAt: now(), endedAt: now(), provider: 'local' } }); Store.save(); DS.bus.emit('sidebar:refresh'); } this.renderAll(); this.syncSend(); ui.toast(fresh ? 'New thread, same knowledge' : 'Summarised', 'ok'); } catch (e) { ui.toast(e.message, 'err', 5000); } };
+    $('[data-c]', n).onclick = () => go(false); $('[data-n]', n).onclick = () => go(true);
+  },
+  syncSend() { this.syncRing(); const th = Store.activeThread(); const going = th && DS.agent.isRunning(th), run = going && !this.ta.value.trim(); $('#cmp-stop', this.root).hidden = !going || run; this.ta.placeholder = going ? 'Add something while it works…' : this.hint; this.sendBtn.classList.toggle('stop', !!run); this.sendBtn.innerHTML = run ? DS.icons.stop : DS.icons.up; this.sendBtn.disabled = !run && !this.ta.value.trim() && !this.ctx.length; this.sendBtn.setAttribute('aria-label', run ? 'Stop' : 'Send'); },
   renderPills() {
     const box = $('#pills', this.root); if (!box) return; box.innerHTML = ''; const tg = Store.state.toggles;
     for (const p of DS.kernel.list('composerPill')) { if (!(p.id in tg)) tg[p.id] = !!p.default; const b = el('button', { class: 'pill' + ((p.on ? p.on() : tg[p.id] && !p.run) ? ' on' : ''), 'data-pill': p.id, 'aria-pressed': p.run && !p.on ? null : String(!!(p.on ? p.on() : tg[p.id])), title: p.title || '' }, (p.icon ? DS.icon(p.icon) : '') + esc(p.label)); b.onclick = () => { if (typeof p.run === 'function') { try { p.run(); } catch (e) { DS.kernel.log('error', p.__owner || 'pill', e.message); } if (p.on) this.renderPills(); return; } tg[p.id] = !tg[p.id]; Store.save(); this.renderPills(); DS.bus.emit('pill:toggle', { id: p.id, on: tg[p.id] }); }; box.appendChild(b); }
@@ -195,7 +233,18 @@ const TV = DS.threadView = {
     if (!items.length) items.push({ icon: 'file', label: 'Nothing here yet — plugins can add actions', run() {} }); ui.menu(items, 'Add to message');
   },
   cctx() { return { thread: Store.activeThread(), addContext: (name, text) => { this.ctx.push({ name, text }); this.renderCtx(); this.syncSend(); }, insert: t => { this.ta.value += (this.ta.value && !/\s$/.test(this.ta.value) ? ' ' : '') + t; this.ta.dispatchEvent(new Event('input')); this.ta.focus(); }, send: t => this.submit(t), reply: md => this.replyLocal(md), focus: () => this.ta.focus() }; },
-  renderCtx() { const bar = $('#ctxbar', this.root); bar.innerHTML = ''; this.ctx.forEach((c, i) => { const ch = el('span', { class: 'ctxchip' }, esc(c.name) + '<button aria-label="Remove">' + DS.icons.x + '</button>'); $('button', ch).onclick = () => { this.ctx.splice(i, 1); this.renderCtx(); this.syncSend(); }; bar.appendChild(ch); }); },
+  /* pictures, text files and .gguf models, from the picker, the clipboard or a drop */
+  async addFiles(files) {
+    const gg = files.filter(f => /\.gguf$/i.test(f.name)); if (gg.length) { const G = DS.service('forge.gguf'), L = DS.service('forge.localai'); if (G && L) { DS.shell.show('localai'); ui.toast('Adding ' + gg[0].name + '…', 'info'); try { const r = await G.add(gg); L.use(r.id); ui.toast(r.name + ' is ready. Chat now uses it.', 'ok', 4000); } catch (e) { ui.toast(e.message, e.name === 'AbortError' ? 'info' : 'err', 6000); } } }
+    for (const f of files) {
+      if (gg.includes(f)) continue;
+      if (DS.images.is(f)) { if (this.ctx.filter(c => c.image).length >= 8) { ui.toast('Up to 8 pictures in one message', 'warn'); continue; } try { const a = await DS.images.add(f); this.ctx.push({ name: a.name, image: a }); } catch (e) { ui.toast(e.message, 'err', 5000); } continue; }
+      if (f.size > 400000) { ui.toast(f.name + ' is too large (400 KB max)', 'warn'); continue; }
+      const t = await f.text(); if (/\u0000/.test(t.slice(0, 4000))) { ui.toast(f.name + ' is not a text file or a picture', 'warn', 4000); continue; } this.ctx.push({ name: f.name, text: t });
+    }
+    this.renderCtx(); this.syncSend(); if (!gg.length) this.ta.focus();
+  },
+  renderCtx() { const bar = $('#ctxbar', this.root); bar.innerHTML = ''; this.ctx.forEach((c, i) => { const ch = el('span', { class: 'ctxchip' + (c.image ? ' pic' : '') }, (c.image ? '<img alt="' + esc(c.name) + '" src="' + esc(c.image.thumb) + '">' : esc(c.name)) + '<button aria-label="Remove">' + DS.icons.x + '</button>'); $('button', ch).onclick = () => { this.ctx.splice(i, 1); this.renderCtx(); this.syncSend(); }; bar.appendChild(ch); }); },
   replyLocal(md) { const th = Store.activeThread() || Store.newThread(); const m = { id: uid('m'), role: 'assistant', parts: [{ type: 'text', text: md }], api: [], ts: now(), meta: { startedAt: now(), endedAt: now(), provider: 'local' } }; th.messages.push(m); Store.save(); this.renderAll(); },
   /* ---------- autocomplete (/commands, @mentions) ---------- */
   autocomplete() {
@@ -215,14 +264,15 @@ const TV = DS.threadView = {
     if (!DS.ready) { if (this._early) return; this._early = true; this.sendBtn.classList.add('wait'); await DS.whenReady; this._early = false; this.sendBtn.classList.remove('wait'); } /* sent while plugins are still arriving: waits for them, then goes out */
     if (th0 && DS.agent.isRunning(th0)) { /* the agent is busy: pass this on before its next step */
       if (textOverride != null || /^\/\S/.test(text)) { if (textOverride == null) ui.toast('Commands wait until this run ends. Plain text is passed to the agent right away.', 'warn'); return; }
+      if (this.ctx.some(c => c.image)) { ui.toast('Pictures wait until this run ends', 'warn'); return; }
       const ctx = this.ctx.length ? this.ctx.map(c => '### Attached: ' + c.name + '\n```\n' + String(c.text).slice(0, 30000) + '\n```').join('\n\n') : undefined;
       if (DS.agent.steer(th0, text || '(see attached context)', ctx)) { this.ta.value = ''; this.ta.style.height = 'auto'; this.ctx = []; this.renderCtx(); this.stick = true; this.acClose(); this.syncSend(); } return;
     }
-    const th = th0 || Store.newThread(); this.acClose();
+    const th = th0 || Store.newThread(); this.acClose(); const pics = this.ctx.filter(c => c.image).map(c => c.image), docs = this.ctx.filter(c => !c.image);
     const cm = text.match(/^\/(\S+)\s*([\s\S]*)$/);
     if (cm) { const cmd = DS.kernel.list('command').find(c => c.name === cm[1]); if (cmd) { if (textOverride == null) { this.ta.value = ''; this.ta.style.height = 'auto'; } this.syncSend(); try { await cmd.run(cm[2], this.cctx()); } catch (e) { ui.toast('/' + cmd.name + ' failed: ' + e.message, 'err'); DS.kernel.log('error', cmd.__owner || 'command', e.message); } return; } }
-    const ctx = this.ctx.length ? this.ctx.map(c => '### Attached: ' + c.name + '\n```\n' + String(c.text).slice(0, 30000) + '\n```').join('\n\n') : undefined;
+    const ctx = docs.length ? docs.map(c => '### Attached: ' + c.name + '\n```\n' + String(c.text).slice(0, 30000) + '\n```').join('\n\n') : undefined;
     if (textOverride == null) { this.ta.value = ''; this.ta.style.height = 'auto'; } this.ctx = []; this.renderCtx(); this.stick = true;
-    const p = DS.agent.run(th, text || '(see attached context)', { ctx }); this.renderAll(); this.syncSend(); await p; this.syncSend();
+    const p = DS.agent.run(th, text || (pics.length && !docs.length ? '(see attached pictures)' : '(see attached context)'), { ctx, attachments: pics.length ? pics : undefined }); this.renderAll(); this.syncSend(); await p; this.syncSend();
   }
 };

@@ -310,6 +310,14 @@ DS.plugin({
       return puterP || (puterP = new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://js.puter.com/v2/'; s.async = true; s.onload = () => window.puter ? ok(window.puter) : no(new Error('Puter loaded without global')); s.onerror = () => { puterP = null; no(new Error('Could not load Puter.js (offline or blocked).')); }; document.head.appendChild(s); }));
     }
 
+    /* ---------- which models can see: learned from replies, then from the provider's own catalog, then from the name ---------- */
+    const known = ctx.data.get('sight', {}) || {}; const learnSight = (k, v) => { known[k] = v; ctx.data.set('sight', known); };
+    function sees(pid, model) {
+      const k = pid + '|' + model; if (k in known) return known[k]; const m = modelsOf(pid).find(x => x.id === model); if (m && m.vision != null) return !!m.vision; const id = String(model || '').toLowerCase();
+      if (/gpt-(4o|4\.1|[5-9])|claude|gemini|gemma-[3-9]|llama-?4|pixtral|[-_/]vl\b|vl-|vision|omni|glm-[\d.]+v|qwen3\.[5-9]|kimi-k2\.[5-9]|mistral-(small|medium|large)-(3|4|25|26)/.test(id)) return true;
+      if (/deepseek|gpt-oss|llama-?3|qwq|coder|codestral|mixtral|nemotron-3|minimax-m2|glm-[\d.]+(\b|-(air|flash))(?!v)/.test(id)) return false; return undefined;
+    }
+
     /* ---------- the stream function per provider ---------- */
     async function streamFor(pid, { messages, tools, signal, onDelta, temperature, forceModel, quiet, effort }) {
       const setIdentity = quiet ? () => {} : setIdentityReal;  /* quiet: background calls (IDE autocomplete) never change the "current model" readout */
@@ -323,24 +331,27 @@ DS.plugin({
         onDelta && onDelta({ content: t }); setIdentity(Object.assign(base, { route: identity.provider === pid ? identity.route : C.route })); return { content: t, reasoning: '', toolCalls: [], usage: null };
       }
       if (!C.keyless && !C.keyOptional && !k && !gateway.serverKey(pid)) { keyToast(pid, C); throw new Error(C.name + ': no API key. Open the Model picker (/model) and paste your key' + (C.signup ? '. Get free key ↗ ' + C.signup : '') + '.'); }
+      const pics = messages.some(m => m && m.images);
       if (pid === 'puter') {
-        const puter = await loadPuter(); const msgs = flattenForPrompt(messages);
+        const puter = await loadPuter(); const msgs = flattenForPrompt(pics ? await DS.images.apply(messages, false) : messages);
         const r = await puter.ai.chat(msgs, { model, stream: true }); let content = '';
         for await (const part of r) { if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' }); const t = part && (part.text || ''); if (t) { content += t; onDelta && onDelta({ content: t }); } }
         setIdentity(Object.assign(base, { route: 'origin', gateway: 'puter.js' }));
         const p = parsePromptTools(content, tools); return { content: p.clean, reasoning: '', toolCalls: p.calls, usage: null };
       }
+      const seeKey = pid + '|' + model; let see = pics && sees(pid, model) !== false;
       let mode = toolSess[pid + '|' + model] || toolMode[pid + '/' + model] || C.tools; if (!tools || !tools.length) mode = 'none';
       let got = false; const show = onDelta; onDelta = d => { if (d && (d.content || d.reasoning || d.toolDelta)) got = true; show && show(d); };
       const go = async m => {
         let msgs = m === 'native' ? messages : flattenForPrompt(messages);
+        if (pics) { msgs = await DS.images.apply(msgs, see); if (m !== 'native') { /* merged text turns keep their pictures */ } }
         if (m === 'prompt') msgs = [Object.assign({}, msgs[0], { content: msgs[0].content + '\n\n' + toolPrompt(tools) })].concat(msgs.slice(1));
         const body = buildBody(pid, model, msgs, tools, m, temperature);
         const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
         if (k) headers.Authorization = 'Bearer ' + k;
         if (C.headers) Object.assign(headers, C.headers);
         if (C.responses && isReasoner(model) && !C.noResponses) {
-          try { return await goResponses(pid, model, messages, m === 'none' ? null : tools, signal, onDelta, headers, quiet, { id: base, identity: setIdentity, effort }); }
+          try { return await goResponses(pid, model, pics ? await DS.images.apply(messages, see) : messages, m === 'none' ? null : tools, signal, onDelta, headers, quiet, { id: base, identity: setIdentity, effort }); }
           catch (e) { if (e.status === 404 && !/model/i.test(e.body || '')) C.noResponses = true; else throw e; } /* a proxy without /responses: use Chat Completions */
         }
         if (C.stream === false) { body.stream = false; delete body.stream_options; headers.Accept = 'application/json'; }
@@ -360,16 +371,17 @@ DS.plugin({
         throw lastErr || new Error(C.name + ': all endpoints failed.');
       };
       let out;
-      try { out = await go(mode); }
+      const go0 = go; const goSee = async m => { try { const r = await go0(m); if (pics && see && known[seeKey] !== true) learnSight(seeKey, true); return r; } catch (e) { if (pics && see && !got && DS.images.refused(e)) { see = false; learnSight(seeKey, false); DS.kernel.log('info', 'providers', model + ' cannot see pictures: sent the text only'); return go0(m); } throw e; } };
+      try { out = await goSee(mode); }
       catch (e) {
         if (e.noStream && C.custom) { C.stream = false; ctx.toast(C.name + ': streaming rejected — retrying without stream.', 'warn'); out = await go(mode); }
-        else if (mode === 'native' && !got && [400, 404, 422].includes(e.status) && /tool|function.?call/i.test(e.body || '')) { toolSess[pid + '|' + model] = 'prompt'; ctx.toast('Model rejected native tools — switched to prompt-based tool calls.', 'warn'); out = await go('prompt'); mode = 'prompt'; }
+        else if (mode === 'native' && !got && [400, 404, 422].includes(e.status) && /tool|function.?call/i.test(e.body || '')) { toolSess[pid + '|' + model] = 'prompt'; ctx.toast('Model rejected native tools — switched to prompt-based tool calls.', 'warn'); out = await goSee('prompt'); mode = 'prompt'; }
         else if (ctx.data.get('autoFallback', false) && pid !== 'pollinations' && e.name !== 'AbortError') { ctx.toast(e.message.slice(0, 120) + ' — falling back to Pollinations.', 'warn', 5000); return streamFor('pollinations', { messages, tools, signal, onDelta, temperature }); }
         else throw e;
       }
       /* prompt mode — and native mode when a model wrote the call as text instead of using the API (common with reasoning models) */
       if (tools && tools.length && !out.toolCalls.length && (mode === 'prompt' || /```|<tool_call>|<function|"name"\s*:/.test(out.content || ''))) { const p = parsePromptTools(out.content || '', tools); if (p.calls.length) { out.content = p.clean; out.toolCalls = p.calls; if (mode !== 'prompt') DS.kernel.log('info', 'providers', 'recovered ' + p.calls.length + ' tool call(s) written as text by ' + model); } }
-      return out;
+      if (pics && !see) out.blind = true; return out;
     }
 
     function keyToast(pid, C) { /* key-missing toast with a real "Get free key" link (DS.ui.toast is text-only) */
@@ -464,7 +476,7 @@ DS.plugin({
         if (!r.ok) throw await httpError(r, 'openrouter');
         const j = await r.json();
         const free = (j.data || []).filter(m => { const p = m.pricing || {}; return Number(p.prompt || 0) === 0 && Number(p.completion || 0) === 0; });
-        live.openrouter = [{ id: 'openrouter/auto', label: 'openrouter/auto (router picks)' }].concat(free.map(m => ({ id: m.id, label: (m.name || m.id) + ' · FREE', free: true, context: m.context_length, note: (m.supported_parameters || []).includes('tools') ? 'tools' : '' })));
+        live.openrouter = [{ id: 'openrouter/auto', label: 'openrouter/auto (router picks)' }].concat(free.map(m => ({ id: m.id, label: (m.name || m.id) + ' · FREE', free: true, context: m.context_length, vision: !!(m.architecture && (m.architecture.input_modalities || []).includes('image')) || undefined, note: (m.supported_parameters || []).includes('tools') ? 'tools' : '' })));
         done.push('openrouter free:' + free.length);
       }
       ctx.data.set('live', live); ctx.emit('models:change', {}); return done;
@@ -583,7 +595,7 @@ DS.plugin({
     function setKey(pid, key) { const k = keys(); if (key) k[pid] = String(key).trim(); else delete k[pid]; ctx.data.set('keys', k); ctx.emit('models:change', {}); }
 
     ctx.provide('forge.models', { identity: () => Object.assign({}, identity), setIdentity: o => setIdentityReal(Object.assign({ gateway: '', ts: Date.now() }, o)), catalog, select, refresh, discover, setKey, hasKey: pid => !!keys()[pid], openPicker, identityAnswer: () => identityAnswer(), wantsIdentity, status: () => JSON.parse(JSON.stringify(status)), favs, recent, custom: { list: () => customs().map(c => Object.assign({}, c)), add: addCustom, remove: removeCustom } });
-    ctx.provide('forge.providers.core', { toolPrompt, parsePromptTools, flattenForPrompt, register: (pid, spec, owner) => regProvider(pid, spec, owner), discover, streamFor, readSSE, gateway: { fetch: (u, i, o) => gateway.fetch(u, i, o || {}), info: () => gateway.info() }, hasKey: pid => !!keys()[pid], setKey, select, openPicker, catalog, markStatus, has: pid => !!FP_CAT[pid], spec: pid => FP_CAT[pid] ? Object.assign({}, FP_CAT[pid], { models: modelsOf(pid) }) : null, ids: () => Object.keys(FP_CAT), lessFiltered: m => lfOf(typeof m === 'string' ? { id: m } : m), hasModel: pid => !!modelFor(pid), modelFor });
+    ctx.provide('forge.providers.core', { sees, toolPrompt, parsePromptTools, flattenForPrompt, register: (pid, spec, owner) => regProvider(pid, spec, owner), discover, streamFor, readSSE, gateway: { fetch: (u, i, o) => gateway.fetch(u, i, o || {}), info: () => gateway.info() }, hasKey: pid => !!keys()[pid], setKey, select, openPicker, catalog, markStatus, has: pid => !!FP_CAT[pid], spec: pid => FP_CAT[pid] ? Object.assign({}, FP_CAT[pid], { models: modelsOf(pid) }) : null, ids: () => Object.keys(FP_CAT), lessFiltered: m => lfOf(typeof m === 'string' ? { id: m } : m), hasModel: pid => !!modelFor(pid), modelFor });
 
     const curLabel = () => { const sp = S().forceSim ? 'sim' : S().provider; return FP_CAT[sp] ? sp + '/' + sel().model : (sp === 'openai' ? ((S().models && S().models.executor) || 'openrouter/auto') : 'sim'); };
     ctx.status({ id: 'fp-model', align: 'right', text: () => '⬡ ' + curLabel(), onClick: openPicker });
